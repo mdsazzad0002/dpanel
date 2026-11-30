@@ -12,6 +12,35 @@ die() {
   exit 1
 }
 
+replace_code_dir() {
+  local source="$1" target="$2" parent name stage
+  parent="$(dirname -- "$target")"
+  name="$(basename -- "$target")"
+  stage="$(mktemp -d "${parent}/.${name}.update.XXXXXX")" || die "Could not stage ${target}."
+
+  if ! cp -a "$source" "${stage}/new"; then
+    rm -rf -- "$stage"
+    die "Could not copy ${source}; ${target} was left unchanged."
+  fi
+
+  if [[ -e "$target" || -L "$target" ]]; then
+    if ! mv -- "$target" "${stage}/old"; then
+      rm -rf -- "$stage"
+      die "Could not move the existing ${target}; it was left unchanged."
+    fi
+  fi
+
+  if ! mv -- "${stage}/new" "$target"; then
+    if [[ -e "${stage}/old" || -L "${stage}/old" ]]; then
+      mv -- "${stage}/old" "$target" || die "Could not install ${source} or restore ${target}; the old copy is at ${stage}/old."
+    fi
+    rm -rf -- "$stage"
+    die "Could not install ${source}; ${target} was restored."
+  fi
+
+  rm -rf -- "$stage"
+}
+
 require_supported_os() {
   [[ -r /etc/os-release ]] || die "/etc/os-release is required."
   local distro
@@ -435,7 +464,7 @@ for component in drust dpanel; do
   esac
   for code_dir in "${code_dirs[@]}"; do
     [[ -d "${RELEASE_SOURCE_ROOT}/${component}/${code_dir}" ]] || continue
-    rm -rf "/var/www/${component}/${code_dir}"
+    replace_code_dir "${RELEASE_SOURCE_ROOT}/${component}/${code_dir}" "/var/www/${component}/${code_dir}"
   done
   cp -a "${RELEASE_SOURCE_ROOT}/${component}/." "/var/www/${component}/"
 done
