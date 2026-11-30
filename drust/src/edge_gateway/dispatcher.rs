@@ -837,18 +837,20 @@ fn repair_phpmyadmin_sensitive_permissions(root: &Path) -> Result<(), String> {
 /// sent by the gateway with byte ranges. A file the site may not send is a
 /// 404, as with mod_xsendfile. System sites (no owner) never get this.
 async fn send_app_file(
-    response: Response,
+    mut response: Response,
     request_headers: &axum::http::HeaderMap,
     owner: Option<&str>,
 ) -> Response {
-    let Some(owner) = owner else { return response };
-    let Some(requested) = response
-        .headers()
-        .get(super::sendfile::SENDFILE_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-    else {
+    // The header names a path on this server, so it never reaches the client,
+    // not even when the gateway leaves the response as it is.
+    let Some(header) = response.headers_mut().remove(super::sendfile::SENDFILE_HEADER) else {
         return response;
+    };
+    let Some(owner) = owner else { return response };
+    // A file name is bytes, and most of the world's are not ASCII; PHP sends
+    // the path as it is on disk, so read it as UTF-8 rather than as a header string.
+    let Some(requested) = std::str::from_utf8(header.as_bytes()).ok().map(str::to_owned) else {
+        return simple_response(StatusCode::NOT_FOUND, "file not found");
     };
     let owner = owner.to_string();
     let loaded = tokio::task::spawn_blocking(move || {
