@@ -6,6 +6,7 @@ import LoginUserPanel from './components/LoginUserPanel.vue';
 import { useI18n } from 'vue-i18n';
 
 const { t } = useI18n();
+const props = defineProps({ sshHost: { type: String, default: null } });
 
 const page = usePage();
 const token = computed(() => String(page.props.panel?.token || ''));
@@ -13,6 +14,7 @@ const panelRoute = (name, params = {}) => token.value ? route(name, { token: tok
 
 const users = ref([]);
 const shells = ref([]);
+const sshPort = ref(null);
 const loading = ref(false);
 // Name of the action in flight ('' when idle), so only its button spins.
 const pendingAction = ref('');
@@ -21,6 +23,7 @@ const notice = ref('');
 const search = ref('');
 const onlyLoginable = ref(true);
 const selectedName = ref('');
+const keyResult = ref(null);
 
 const selectedUser = computed(() => users.value.find((user) => user.name === selectedName.value) || null);
 const filteredUsers = computed(() => {
@@ -47,6 +50,7 @@ const load = async () => {
         const { data } = await window.axios.get(panelRoute('security.login-users.list'));
         users.value = data.users || [];
         shells.value = data.shells || [];
+        sshPort.value = data.ssh_port || null;
     } catch (e) { error.value = errorMessage(e, t('security.loginUsers.index.loadFailed')); } finally { loading.value = false; }
 };
 
@@ -54,9 +58,11 @@ const load = async () => {
 // stale after login (Inertia never reloads it), which made every action 419.
 const runAction = async (payload) => {
     pendingAction.value = payload.action; error.value = ''; notice.value = '';
+    if (payload.action === 'generate_ssh_key') keyResult.value = null;
     try {
         const { data } = await window.axios.post(panelRoute('security.login-users.control'), payload);
         notice.value = data.message;
+        if (payload.action === 'generate_ssh_key') keyResult.value = data;
         await load();
     } catch (e) { error.value = errorMessage(e, t('security.loginUsers.index.actionFailed')); } finally { pendingAction.value = ''; }
 };
@@ -130,7 +136,7 @@ onMounted(load);
                                 <p class="truncate text-xs text-slate-500 dark:text-slate-400">uid {{ user.uid }} · {{ user.home }} · {{ user.shell }} · {{ t('security.loginUsers.index.sshKeys', { count: user.ssh_keys }) }}</p>
                             </div>
                         </div>
-                        <button type="button" class="shrink-0 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" @click="selectedName = user.name; notice = ''; error = ''">
+                        <button type="button" class="shrink-0 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" @click="selectedName = user.name; keyResult = null; notice = ''; error = ''">
                             <i class="bi bi-sliders mr-1"></i>{{ t('security.loginUsers.index.manage') }}
                         </button>
                     </li>
@@ -138,6 +144,6 @@ onMounted(load);
             </section>
         </div>
 
-        <LoginUserPanel :user="selectedUser" :shells="shells" :busy="pendingAction !== ''" :pending="pendingAction" :error="error" :notice="notice" @close="selectedName = ''; notice = ''" @action="runAction" />
+        <LoginUserPanel :user="selectedUser" :shells="shells" :ssh-host="props.sshHost" :ssh-port="sshPort" :busy="pendingAction !== ''" :pending="pendingAction" :error="error" :notice="notice" :key-result="keyResult" @close="selectedName = ''; keyResult = null; notice = ''" @action="runAction" />
     </AuthenticatedLayout>
 </template>

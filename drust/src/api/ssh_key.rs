@@ -21,7 +21,58 @@ use crate::{
 };
 
 pub fn routes() -> Router<Arc<ApiState>> {
-    Router::new().route("/api/v1/ssh-key/generate", post(generate))
+    Router::new()
+        .route("/api/v1/ssh-key/status", post(status))
+        .route("/api/v1/ssh-key/generate", post(generate))
+}
+
+#[derive(Deserialize)]
+struct StatusRequest {
+    site_owner: String,
+}
+
+async fn status(
+    State(state): State<Arc<ApiState>>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<StatusRequest>,
+) -> Response {
+    if let Err(error) = check_token(&state, &headers) {
+        return error.into_response();
+    }
+    match read_status(&request.site_owner) {
+        Ok(data) => ApiResponse::ok_data("SSH login status loaded.", data).into_response(),
+        Err(error) => ApiResponse::error(&error).into_response(),
+    }
+}
+
+fn read_status(owner_name: &str) -> Result<serde_json::Value, String> {
+    validate_owner(owner_name)?;
+    let accounts = crate::platform::accounts();
+    let exists = accounts.exists(owner_name).map_err(|error| error.to_string())?;
+    if !exists {
+        return Ok(serde_json::json!({"user": owner_name, "exists": false, "shell": null, "can_login": false, "keys": []}));
+    }
+    let home = crate::platform::paths().site_home(owner_name);
+    let keys_path = home.join(".ssh").join("authorized_keys");
+    let mut keys = Vec::new();
+    if let Ok(contents) = fs::read_to_string(&keys_path) {
+        for line in contents.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+            let suffix = app::random_hex(8).unwrap_or_default();
+            let temp_dir = crate::platform::paths().temp_dir().join(format!("dpanel-ssh-fingerprint-{suffix}"));
+            if fs::create_dir(&temp_dir).is_err() { continue; }
+            let temp_file = temp_dir.join("key.pub");
+            if fs::write(&temp_file, line).is_ok() {
+                if let Ok(output) = Command::new(ssh_keygen()).args(["-lf"]).arg(&temp_file).output() {
+                    if output.status.success() {
+                        keys.push(serde_json::json!({"public_key": line, "fingerprint": String::from_utf8_lossy(&output.stdout).trim()}));
+                    }
+                }
+            }
+            let _ = fs::remove_dir_all(temp_dir);
+        }
+    }
+    let shell = accounts.shell(owner_name);
+    Ok(serde_json::json!({"user": owner_name, "exists": true, "shell": shell, "can_login": shell.as_deref().is_some_and(crate::platform::account::can_login_shell), "keys": keys}))
 }
 
 #[derive(Deserialize)]

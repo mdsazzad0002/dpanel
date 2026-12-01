@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Website;
 
 use App\Http\Controllers\Controller;
+use App\Models\IpAddress;
 use App\Models\Website;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -14,11 +15,30 @@ class WebsiteSshKeyController extends Controller
 {
     public function index(Request $request, string $token, string $id): Response
     {
+        $website = $this->website($request, $id);
+        $ipAddress = $website->ipAddress ?? $website->parent?->ipAddress ?? IpAddress::query()->where('is_main', true)->first();
         return Inertia::render('Websites/SshKeyGenerator', [
-            'website' => $this->website($request, $id),
-            'sshHost' => $request->getHost(),
+            'website' => $website,
+            'sshHost' => $ipAddress?->dnsAddress(),
             'sshPort' => 22,
+            'sshStatus' => $this->sshStatus((string) $website->site_owner),
         ]);
+    }
+
+    private function sshStatus(string $owner): array
+    {
+        if ($owner === '') return ['user' => '', 'exists' => false, 'shell' => null, 'can_login' => false, 'keys' => []];
+        try {
+            $client = Http::acceptJson()->asJson()->timeout((int) config('dpanel.execution_api_timeout', 60));
+            $apiToken = trim((string) config('dpanel.execution_api_token', ''));
+            if ($apiToken !== '') $client = $client->withToken($apiToken);
+            $response = $client->post(rtrim((string) config('dpanel.execution_api_base_url'), '/').'/api/v1/ssh-key/status', ['site_owner' => $owner]);
+            $json = $response->json();
+            if ($response->successful() && ($json['success'] ?? false)) return $json['data'] ?? [];
+        } catch (\Throwable $e) {
+            report($e);
+        }
+        return ['user' => $owner, 'exists' => false, 'shell' => null, 'can_login' => false, 'keys' => [], 'unavailable' => true];
     }
 
     public function generate(Request $request, string $token, string $id): JsonResponse

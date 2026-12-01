@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Security;
 
 use App\Http\Controllers\Controller;
+use App\Models\IpAddress;
 use App\Services\ActivityLogService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -23,7 +24,9 @@ class LoginUserController extends Controller
     {
         $this->authorizeOwner($request);
 
-        return Inertia::render('Security/LoginUsers/Index');
+        return Inertia::render('Security/LoginUsers/Index', [
+            'sshHost' => IpAddress::query()->where('is_main', true)->first()?->dnsAddress(),
+        ]);
     }
 
     public function list(Request $request): JsonResponse
@@ -42,10 +45,11 @@ class LoginUserController extends Controller
         $this->authorizeOwner($request);
 
         $validated = $request->validate([
-            'action' => ['required', 'in:set_shell,lock,unlock,set_password,end_sessions'],
+            'action' => ['required', 'in:set_shell,lock,unlock,set_password,end_sessions,generate_ssh_key'],
             'user' => ['required', 'string', 'max:32', 'regex:/^[a-z_][a-z0-9_.-]*\$?$/i'],
             'shell' => ['required_if:action,set_shell', 'nullable', 'string', 'max:128', 'regex:#^/[A-Za-z0-9/_.-]+$#'],
             'password' => ['required_if:action,set_password', 'nullable', 'string', 'min:6', 'max:128'],
+            'comment' => ['required_if:action,generate_ssh_key', 'nullable', 'string', 'max:120', 'regex:/^[^\r\n]+$/'],
         ]);
 
         $payload = array_filter([
@@ -53,6 +57,7 @@ class LoginUserController extends Controller
             'user' => $validated['user'],
             'shell' => $validated['shell'] ?? null,
             'password' => $validated['password'] ?? null,
+            'comment' => $validated['comment'] ?? null,
         ], fn ($value) => $value !== null);
 
         try {
@@ -66,7 +71,7 @@ class LoginUserController extends Controller
             'shell' => $validated['shell'] ?? null,
         ]), $request);
 
-        return response()->json(['ok' => true, 'message' => $result['message']]);
+        return response()->json(['ok' => true, 'message' => $result['message'], ...($result['key'] ?? [])])->header('Cache-Control', 'no-store, private');
     }
 
     private function authorizeOwner(Request $request): void
@@ -104,6 +109,9 @@ class LoginUserController extends Controller
             throw new \RuntimeException((string) ($json['message'] ?? 'drust API failed.'));
         }
 
-        return $payload === null ? (array) ($json['data'] ?? []) : ['message' => (string) ($json['message'] ?? 'Done.')];
+        return $payload === null ? (array) ($json['data'] ?? []) : [
+            'message' => (string) ($json['message'] ?? 'Done.'),
+            'key' => ($payload['action'] ?? '') === 'generate_ssh_key' ? (array) ($json['data'] ?? []) : null,
+        ];
     }
 }

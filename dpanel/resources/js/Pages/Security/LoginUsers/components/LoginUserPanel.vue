@@ -11,16 +11,21 @@ const props = defineProps({
     pending: { type: String, default: '' },
     error: { type: String, default: '' },
     notice: { type: String, default: '' },
+    keyResult: { type: Object, default: null },
+    sshHost: { type: String, default: null },
+    sshPort: { type: Number, default: null },
 });
 const emit = defineEmits(['close', 'action']);
 
 const shell = ref('');
 const password = ref('');
+const keyComment = ref('dpanel-login');
 const showPassword = ref(false);
 
 // Keyed on the name, so a list refresh doesn't wipe a password being typed.
 watch(() => props.user?.name, () => {
     password.value = '';
+    keyComment.value = `dpanel-${props.user?.name || 'login'}`;
     showPassword.value = false;
 }, { immediate: true });
 watch(() => props.user?.shell, (value) => { shell.value = value || ''; }, { immediate: true });
@@ -31,6 +36,13 @@ watch(() => props.pending, (now, before) => {
 
 const isRoot = computed(() => Number(props.user?.uid) === 0);
 const loginShells = computed(() => props.shells.filter((item) => !/nologin$/.test(item)));
+const loginCommand = computed(() => {
+    if (!props.keyResult?.private_key || !props.sshHost || !props.sshPort) return '';
+    const file = `${props.user.name}-id_ed25519`.replace(/[^A-Za-z0-9_.-]/g, '_');
+    const host = props.sshHost.includes(':') ? `[${props.sshHost}]` : props.sshHost;
+    const target = `${props.user.name}@${host}`.replace(/'/g, `'"'"'`);
+    return `umask 077\ncat > "$HOME/${file}" <<'DPANEL_LOGIN_SSH_KEY'\n${props.keyResult.private_key.trimEnd()}\nDPANEL_LOGIN_SSH_KEY\nssh -i "$HOME/${file}" -p ${props.sshPort} '${target}'`;
+});
 const nologinShell = computed(() => props.shells.find((item) => /nologin$/.test(item)) || '/usr/sbin/nologin');
 // The list names each shell once; keep the user's own spelling (e.g. /usr/bin/bash) selectable.
 const shellOptions = computed(() => (
@@ -47,6 +59,22 @@ const generatePassword = () => {
     const bytes = crypto.getRandomValues(new Uint32Array(20));
     password.value = Array.from(bytes, (value) => chars[value % chars.length]).join('');
     showPassword.value = true;
+};
+
+const downloadSshKey = () => {
+    if (!props.keyResult?.private_key) return;
+    const blobUrl = URL.createObjectURL(new Blob([props.keyResult.private_key], { type: 'application/octet-stream' }));
+    const anchor = document.createElement('a');
+    anchor.href = blobUrl; anchor.download = `${props.user.name}-id_ed25519`; anchor.click();
+    URL.revokeObjectURL(blobUrl);
+};
+const copySshKey = async (value) => {
+    try { await navigator.clipboard.writeText(String(value || '')); }
+    catch { /* The key remains visible for manual copying. */ }
+};
+const copyLoginCommand = async () => {
+    try { await navigator.clipboard.writeText(loginCommand.value); }
+    catch { /* The command remains visible for manual copying. */ }
 };
 
 const act = (action, extra = {}, confirmText = '') => {
@@ -72,6 +100,21 @@ const act = (action, extra = {}, confirmText = '') => {
                 <div class="flex-1 space-y-5 overflow-y-auto p-5 text-sm">
                     <div v-if="error" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">{{ error }}</div>
                     <div v-if="notice" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">{{ notice }}</div>
+                    <section class="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+                        <div><h3 class="font-semibold text-slate-800 dark:text-slate-200">{{ t('security.loginUsers.panel.sshKeyTitle') }}</h3><p class="mt-1 text-xs text-slate-500">{{ t('security.loginUsers.panel.sshKeyHelp', { user: user.name, home: user.home }) }}</p><p class="mt-1 text-xs text-slate-500">{{ t('security.loginUsers.panel.sshKeyRequirements') }}</p></div>
+                        <div class="flex gap-2"><input v-model.trim="keyComment" maxlength="120" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-800" :placeholder="t('security.loginUsers.panel.keyComment')" /><button type="button" :disabled="busy || !keyComment || !user.can_login" class="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white disabled:opacity-50" @click="act('generate_ssh_key', { comment: keyComment })"><i :class="pending === 'generate_ssh_key' ? 'bi bi-arrow-repeat inline-block animate-spin' : 'bi bi-key'" class="mr-1"></i>{{ t('security.loginUsers.panel.generateSshKey') }}</button></div>
+                        <p v-if="!user.can_login" class="text-xs text-amber-700">{{ t('security.loginUsers.panel.enableShellForKey') }}</p>
+                        <div v-if="keyResult" class="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950">
+                            <p class="text-xs font-semibold text-amber-800 dark:text-amber-200">{{ t('security.loginUsers.panel.privateKeyOnce') }}</p>
+                            <p class="break-all font-mono text-[11px] text-slate-600 dark:text-slate-300">{{ keyResult.fingerprint }}</p>
+                            <button type="button" class="rounded bg-amber-700 px-3 py-1.5 text-xs font-medium text-white" @click="downloadSshKey"><i class="bi bi-download mr-1"></i>{{ t('security.loginUsers.panel.downloadSshKey') }}</button>
+                            <pre class="max-h-40 overflow-auto rounded bg-slate-950 p-2 text-[10px] text-slate-100"><code>{{ keyResult.private_key }}</code></pre>
+                            <div class="flex justify-end"><button type="button" class="text-xs text-indigo-600" @click="copySshKey(keyResult.public_key)">{{ t('security.loginUsers.panel.copyPublicKey') }}</button></div>
+                            <pre class="max-h-24 overflow-auto rounded bg-slate-100 p-2 text-[10px] dark:bg-slate-800"><code>{{ keyResult.public_key }}</code></pre>
+                            <div v-if="loginCommand" class="space-y-2 border-t border-amber-300 pt-3 dark:border-amber-800"><div class="flex items-center justify-between gap-2"><p class="text-xs font-semibold">{{ t('security.loginUsers.panel.loginCommandTitle') }}</p><button type="button" class="text-xs text-indigo-600" @click="copyLoginCommand">{{ t('security.loginUsers.panel.copyLoginCommand') }}</button></div><p class="text-xs text-slate-600 dark:text-slate-300">{{ t('security.loginUsers.panel.loginCommandHelp', { user: user.name, host: sshHost, port: sshPort }) }}</p><pre class="max-h-64 overflow-auto rounded bg-slate-950 p-2 text-[10px] text-slate-100"><code>{{ loginCommand }}</code></pre></div>
+                            <p v-else class="text-xs text-amber-800 dark:text-amber-200">{{ t('security.loginUsers.panel.loginAddressMissing') }}</p>
+                        </div>
+                    </section>
                     <!-- Login shell -->
                     <section class="space-y-2 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
                         <h3 class="font-semibold text-slate-800 dark:text-slate-200">{{ t('security.loginUsers.panel.shellTitle') }}</h3>

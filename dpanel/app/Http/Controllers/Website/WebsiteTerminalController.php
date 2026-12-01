@@ -32,7 +32,7 @@ class WebsiteTerminalController extends Controller
         if (blank($website->site_owner) || blank($website->root_path)) {
             return response()->json(['message' => 'Website user or project root is unavailable.'], 422);
         }
-        $client = Http::acceptJson()->asJson()->timeout(45);
+        $client = Http::acceptJson()->asJson()->timeout(300);
         if ($apiToken = trim((string) config('dpanel.execution_api_token', ''))) $client = $client->withToken($apiToken);
         $response = $client->post(rtrim((string) config('dpanel.execution_api_base_url'), '/').'/api/v1/website-terminal', [
             'site_owner' => (string) $website->site_owner,

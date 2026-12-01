@@ -64,10 +64,10 @@ fn execute(request: &Request) -> Result<(String, i32, String), String> {
     let mut command = Command::new("timeout");
     command.args([
         "--signal=KILL",
-        "35s",
+        "300s",
         "prlimit",
         "--as=1073741824",
-        "--cpu=30",
+        "--cpu=300",
         "--nproc=128",
         "--nofile=256",
         "--",

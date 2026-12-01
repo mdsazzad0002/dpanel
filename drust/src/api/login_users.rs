@@ -23,6 +23,7 @@ struct Request {
     user: String,
     shell: Option<String>,
     password: Option<String>,
+    comment: Option<String>,
 }
 
 async fn list(
@@ -46,6 +47,22 @@ async fn control(
 ) -> impl IntoResponse {
     if let Err(error) = check_token(&state, &headers) {
         return error.into_response();
+    }
+    if request.action == "generate_ssh_key" {
+        let result = tokio::task::spawn_blocking(move || {
+            login_users::generate_ssh_key(
+                request.user.trim(),
+                request.comment.as_deref().unwrap_or("dpanel-login"),
+            )
+        })
+        .await;
+        return match result {
+            Ok(Ok(data)) => {
+                ApiResponse::ok_data("SSH key generated and installed.", data).into_response()
+            }
+            Ok(Err(error)) => ApiResponse::error(&error).into_response(),
+            Err(error) => ApiResponse::error(&format!("Failed: {error}")).into_response(),
+        };
     }
     let result = tokio::task::spawn_blocking(move || {
         let user = request.user.trim();

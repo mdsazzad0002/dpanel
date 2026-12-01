@@ -2,14 +2,118 @@
 //! regular user (uid >= 1000). Lets the panel see who can open a shell and
 //! change that — login shell, password lock, password, live sessions.
 
+use crate::platform::{
+    account::{AccountList, can_login_shell},
+    accounts,
+};
 use serde_json::{Value, json};
-use crate::platform::{account::{AccountList, can_login_shell}, accounts};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
     process::Command,
 };
+
+struct TemporaryKeyDirectory(PathBuf);
+impl Drop for TemporaryKeyDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Generate a one-time key for a real login account and install its public half.
+pub fn generate_ssh_key(name: &str, comment: &str) -> Result<Value, String> {
+    let user = find_user(name)?;
+    if comment.is_empty() || comment.len() > 120 || comment.contains(['\r', '\n']) {
+        return Err("Invalid SSH key comment.".into());
+    }
+    let suffix = crate::app::random_hex(12)
+        .map_err(|error| format!("Unable to create temporary key path: {error}"))?;
+    let directory = crate::platform::paths()
+        .temp_dir()
+        .join(format!("dpanel-login-key-{suffix}"));
+    fs::create_dir(&directory)
+        .map_err(|error| format!("Unable to create temporary key directory: {error}"))?;
+    let _temporary = TemporaryKeyDirectory(directory.clone());
+    let key_path = directory.join("login_key");
+    let output = Command::new(
+        crate::platform::paths().binary_or_name(crate::platform::paths::Tool::SshKeygen),
+    )
+    .args(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f"])
+    .arg(&key_path)
+    .output()
+    .map_err(|error| format!("Unable to start ssh-keygen: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ssh-keygen failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let private_key = fs::read_to_string(&key_path)
+        .map_err(|error| format!("Unable to read private key: {error}"))?;
+    let public_key = fs::read_to_string(key_path.with_extension("pub"))
+        .map_err(|error| format!("Unable to read public key: {error}"))?;
+    let public_key = public_key.trim();
+    let fingerprint_output = Command::new(
+        crate::platform::paths().binary_or_name(crate::platform::paths::Tool::SshKeygen),
+    )
+    .args(["-lf"])
+    .arg(key_path.with_extension("pub"))
+    .output()
+    .map_err(|error| format!("Unable to read key fingerprint: {error}"))?;
+    if !fingerprint_output.status.success() {
+        return Err("Unable to read key fingerprint.".into());
+    }
+    let fingerprint = String::from_utf8_lossy(&fingerprint_output.stdout)
+        .trim()
+        .to_string();
+
+    let home = PathBuf::from(&user.home);
+    if !home.is_dir() {
+        return Err("Login user's home directory does not exist.".into());
+    }
+    let ssh_dir = home.join(".ssh");
+    if fs::symlink_metadata(&ssh_dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err("Refusing to install a key through a symbolic .ssh directory.".into());
+    }
+    fs::create_dir_all(&ssh_dir)
+        .map_err(|error| format!("Unable to create .ssh directory: {error}"))?;
+    let authorized_keys = ssh_dir.join("authorized_keys");
+    if fs::symlink_metadata(&authorized_keys)
+        .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    {
+        return Err("Refusing to install a key through a symbolic authorized_keys file.".into());
+    }
+    let existing = fs::read_to_string(&authorized_keys).unwrap_or_default();
+    if !existing.lines().any(|line| line.trim() == public_key) {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&authorized_keys)
+            .map_err(|error| format!("Unable to open authorized_keys: {error}"))?;
+        writeln!(file, "{public_key}")
+            .map_err(|error| format!("Unable to install public key: {error}"))?;
+    }
+    let owner = crate::platform::accounts()
+        .lookup(name)
+        .map_err(|error| error.to_string())?;
+    crate::platform::files()
+        .set_owner(&ssh_dir, &owner)
+        .and_then(|_| crate::platform::files().set_owner(&authorized_keys, &owner))
+        .map_err(|error| format!("Unable to set SSH key ownership: {error}"))?;
+    crate::platform::files()
+        .set_mode(&ssh_dir, crate::platform::fs::FileMode::PrivateDir)
+        .and_then(|_| {
+            crate::platform::files()
+                .set_mode(&authorized_keys, crate::platform::fs::FileMode::Private)
+        })
+        .map_err(|error| format!("Unable to set SSH key permissions: {error}"))?;
+
+    Ok(
+        json!({"user": name, "private_key": private_key, "public_key": public_key, "fingerprint": fingerprint}),
+    )
+}
 
 const NOBODY_UID: u32 = 65534;
 const ADMIN_GROUPS: &[&str] = &["sudo", "admin", "wheel"];
@@ -128,7 +232,9 @@ pub fn display_shells() -> Vec<String> {
     let all = allowed_shells();
     let real_dir = |path: &str| -> String {
         let path = Path::new(path);
-        let dir = path.parent().map(|dir| fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+        let dir = path
+            .parent()
+            .map(|dir| fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
         match (dir, path.file_name()) {
             (Some(dir), Some(name)) => dir.join(name).to_string_lossy().into_owned(),
             _ => path.to_string_lossy().into_owned(),
@@ -178,7 +284,24 @@ pub fn list() -> Result<Value, String> {
             })
         })
         .collect();
-    Ok(json!({ "users": users, "shells": display_shells() }))
+    Ok(json!({ "users": users, "shells": display_shells(), "ssh_port": effective_ssh_port() }))
+}
+
+fn effective_ssh_port() -> Option<u16> {
+    let output =
+        Command::new(crate::platform::paths().binary_or_name(crate::platform::paths::Tool::Sshd))
+            .arg("-T")
+            .output()
+            .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("port ")
+                .and_then(|value| value.trim().parse::<u16>().ok())
+        })
 }
 
 fn find_user(name: &str) -> Result<PasswdEntry, String> {
@@ -196,7 +319,9 @@ pub fn set_shell(name: &str, shell: &str) -> Result<String, String> {
     if user.uid == 0 && !can_login_shell(shell) {
         return Err("root must keep a login shell, or the server can become unrecoverable.".into());
     }
-    accounts().set_shell(name, shell).map_err(|e| e.to_string())?;
+    accounts()
+        .set_shell(name, shell)
+        .map_err(|e| e.to_string())?;
     Ok(if can_login_shell(shell) {
         format!("{name} can now log in ({shell}).")
     } else {
@@ -221,7 +346,9 @@ pub fn set_password(name: &str, password: &str) -> Result<String, String> {
     if password.contains(['\n', '\r', ':']) {
         return Err("Password cannot contain new lines or ':'.".into());
     }
-    accounts().set_password(name, password).map_err(|e| e.to_string())?;
+    accounts()
+        .set_password(name, password)
+        .map_err(|e| e.to_string())?;
     Ok(format!("Password updated for {name}."))
 }
 
@@ -240,12 +367,32 @@ pub fn end_sessions(name: &str) -> Result<String, String> {
 mod tests {
     #[test]
     fn usrmerge_duplicates_collapse_to_bin() {
-        let shells: Vec<String> = ["/bin/bash", "/bin/rbash", "/bin/sh", "/usr/bin/bash", "/usr/bin/dash", "/usr/bin/rbash", "/usr/bin/sh", "/usr/sbin/nologin"]
-            .iter().map(|s| s.to_string()).collect();
-        let merged = |path: &str| path.replacen("/bin/", "/usr/bin/", 1).replacen("/usr/usr/", "/usr/", 1);
+        let shells: Vec<String> = [
+            "/bin/bash",
+            "/bin/rbash",
+            "/bin/sh",
+            "/usr/bin/bash",
+            "/usr/bin/dash",
+            "/usr/bin/rbash",
+            "/usr/bin/sh",
+            "/usr/sbin/nologin",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let merged = |path: &str| {
+            path.replacen("/bin/", "/usr/bin/", 1)
+                .replacen("/usr/usr/", "/usr/", 1)
+        };
         assert_eq!(
             super::dedup_shells(&shells, merged),
-            ["/bin/bash", "/bin/rbash", "/bin/sh", "/usr/bin/dash", "/usr/sbin/nologin"]
+            [
+                "/bin/bash",
+                "/bin/rbash",
+                "/bin/sh",
+                "/usr/bin/dash",
+                "/usr/sbin/nologin"
+            ]
         );
     }
 

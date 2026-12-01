@@ -62,7 +62,28 @@ manage_ip() {
   if [[ "$action" == "allow" ]]; then
     ufw "${rule[@]}"
   else
-    ufw --force delete "${rule[@]}"
+    local output
+    if output="$(ufw --force delete "${rule[@]}" 2>&1)"; then
+      printf '%s\n' "$output"
+    else
+      local matching_rules
+      matching_rules="$(ufw status numbered 2>/dev/null | awk -v address="$address" '$NF == address { print $3 }' | sort -u)"
+      if [[ -n "$port" && -n "$matching_rules" ]]; then
+        local suggestion=""
+        while IFS= read -r existing; do
+          [[ -n "$existing" ]] || continue
+          local existing_port="${existing%%/*}" existing_protocol="${existing##*/}"
+          [[ "$existing" == */* ]] || existing_protocol="$protocol"
+          if valid_port "$existing_port" && valid_protocol "$existing_protocol"; then
+            suggestion+=$'\n  sudo dpanel firewall remove-ip '"${address} ${existing_port} ${existing_protocol}"
+          fi
+        done <<< "$matching_rules"
+        if [[ -n "$suggestion" ]]; then
+          panel_die "No matching firewall rule for ${address} on ${port}/${protocol}. Existing rule(s) for this IP:${suggestion}"
+        fi
+      fi
+      panel_die "Could not remove firewall rule: ${output}"
+    fi
   fi
 }
 
