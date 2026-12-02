@@ -1,5 +1,34 @@
 {
     "siteProtection": {
+        "selection": {
+            "title": "Choose a website",
+            "help": "Select a domain to view or change its protection settings.",
+            "selected": "Settings for selected website",
+            "protected": "Protection enabled",
+            "noProtection": "No protection enabled",
+            "noMatches": "No websites match this search."
+        },
+        "ddos": {
+            "title": "DDoS protection",
+            "help": "Enable the three layers below for the selected website and its aliases.",
+            "enabled": "Protection active",
+            "disabled": "Protection off",
+            "enable": "Enable all layers for this website",
+            "limit": "The edge rate limit runs before cache, redirects, static files and application routes.",
+            "cloudflareStepTitle": "Cloudflare proxy",
+            "cloudflareStep": "Automatically route the website and its aliases through Cloudflare.",
+            "originStepTitle": "Origin lock",
+            "originStep": "Reject direct requests to this server, so traffic cannot bypass Cloudflare.",
+            "rateStepTitle": "Request limit",
+            "rateStep": "Allow 300 requests per minute per source IP, with a burst of 50.",
+            "requirementsTitle": "Before enabling",
+            "requirements": "Configure CLOUDFLARE_API_TOKEN with zone-read and DNS-edit access. Every domain needs a matching A, AAAA or CNAME record. If setup fails, protection stays off. Cloudflare DNS proxy remains on if you later disable this setting.",
+            "volumetricNote": "This limits application-layer request floods; it cannot stop attacks that saturate the server’s network connection.",
+            "unsaved": "Unsaved change",
+            "enableAction": "Enable protection",
+            "disableAction": "Disable protection",
+            "applying": "Applying settings and reloading the gateway…"
+        },
         "firewall": {
             "off": "Off",
             "offHelp": "Requests are not checked.",
@@ -13,9 +42,9 @@
             "notInstalled": "The firewall is not installed on this server (it needs libmodsecurity and the rules: {cmd}). The setting is kept and applies once it is."
         },
         "title": "Site Protection",
-        "intro": "Ask for a password on a folder, stop PHP from running in upload folders, and stop other sites from embedding your images, accept traffic only through Cloudflare, and screen requests with a web application firewall. The edge gateway checks these before anything else answers.",
+        "intro": "Protect individual websites with request throttling, Cloudflare, a web application firewall, folder passwords, upload-folder PHP blocking and hotlink protection. The edge gateway checks these before anything else answers.",
         "empty": "No websites yet.",
-        "search": "Search websites",
+        "search": "Search website domains",
         "on": "Protection on",
         "folders": {
             "removeConfirm": "Remove {user} from {path}?",

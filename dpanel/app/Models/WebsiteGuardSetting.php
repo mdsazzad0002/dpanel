@@ -4,7 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 
-/** Upload-folder PHP, hotlink protection, Cloudflare-only (task S6) and the firewall mode (S2) of a website. */
+/** Upload-folder PHP, hotlink protection, Cloudflare-only, firewall and DDoS settings for a website. */
 class WebsiteGuardSetting extends Model
 {
     protected $primaryKey = 'website_id';
@@ -13,9 +13,14 @@ class WebsiteGuardSetting extends Model
 
     protected $keyType = 'string';
 
-    protected $fillable = ['website_id', 'no_php_paths', 'denied_paths', 'denied_extensions', 'hotlink_protection', 'hotlink_allowed_hosts', 'cloudflare_only', 'waf_mode'];
+    protected $fillable = ['website_id', 'no_php_paths', 'denied_paths', 'denied_extensions', 'hotlink_protection', 'hotlink_allowed_hosts', 'cloudflare_only', 'waf_mode', 'ddos_enabled', 'ddos_cloudflare_only_before'];
 
-    protected $casts = ['hotlink_protection' => 'boolean', 'cloudflare_only' => 'boolean'];
+    protected $casts = [
+        'hotlink_protection' => 'boolean',
+        'cloudflare_only' => 'boolean',
+        'ddos_enabled' => 'boolean',
+        'ddos_cloudflare_only_before' => 'boolean',
+    ];
 
     public const WAF_MODES = ['off', 'detect', 'block'];
 

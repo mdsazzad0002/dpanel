@@ -1191,6 +1191,15 @@ Route::prefix('dpt{token}')
                 ->middleware('role_or_permission:admin|view_security_center')
                 ->whereNumber('scan')
                 ->name('security.center.scans.show');
+            Route::get('/security/center/scans/{scan}/findings', [SecurityCenterController::class, 'scanFindings'])
+                ->middleware('role_or_permission:admin|view_security_center')
+                ->whereNumber('scan')
+                ->name('security.center.scans.findings');
+            Route::get('/security/center/scans/{scan}/findings/{finding}/file', [SecurityCenterController::class, 'scanFindingFile'])
+                ->middleware('role_or_permission:admin|view_security_center')
+                ->whereNumber('scan')
+                ->whereNumber('finding')
+                ->name('security.center.scans.findings.file');
             Route::post('/security/center/findings/{finding}/status', [SecurityCenterController::class, 'updateFinding'])
                 ->middleware('role_or_permission:admin|view_security_center')
                 ->whereNumber('finding')

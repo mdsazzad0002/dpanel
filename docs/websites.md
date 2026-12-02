@@ -9,6 +9,7 @@ website, Git deployments, and the build tools they use.
 - [One-click app installers](#one-click-app-installers)
 - [Quick Actions](#quick-actions)
 - [Git deployments](#git-deployments)
+- [Website-level DDoS protection](#website-level-ddos-protection)
 - [Run a command by hand](#run-a-command-by-hand)
 - [When something fails](#when-something-fails)
 
@@ -81,6 +82,19 @@ user.
 
 After a deployment, use **Install Composer Dependencies** and
 **Install & Build NPM** if the project needs them.
+
+## Website-level DDoS protection
+
+Open **Rules → Site Protection**, select a website, and enable **DDoS
+protection**. The panel proxies the website and its aliases through Cloudflare,
+then the edge gateway blocks direct-to-origin requests and applies a
+per-source-IP limit of 300 requests per minute with a burst allowance of 50.
+Enabling it requires `CLOUDFLARE_API_TOKEN` and an existing Cloudflare A,
+AAAA, or CNAME record for each domain.
+
+Disabling the rate limit restores the website's previous direct-origin setting,
+but leaves its DNS records proxied at Cloudflare. This is application-layer
+protection; it cannot absorb attacks that saturate the server's network link.
 
 ## Long-running app processes
 

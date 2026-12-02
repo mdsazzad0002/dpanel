@@ -96,10 +96,10 @@ const save = () => {
             <div>
                 <h2 class="text-lg font-semibold">Cloudflare only</h2>
                 <label class="mt-2 flex items-center gap-2 text-sm">
-                    <input v-model="form.cloudflare_only" type="checkbox" class="rounded border-slate-300 text-blue-600 dark:border-slate-600" />
+                    <input v-model="form.cloudflare_only" type="checkbox" :disabled="website.ddos_enabled" class="rounded border-slate-300 text-blue-600 disabled:opacity-50 dark:border-slate-600" />
                     Accept requests only through Cloudflare's proxy
                 </label>
-                <p class="mt-1 text-xs text-slate-500">Visitors who reach this server directly get a 403, so nobody can get around Cloudflare. Turn it on only when the domain's DNS record is proxied (orange cloud), or the site stops working.</p>
+                <p class="mt-1 text-xs text-slate-500">{{ website.ddos_enabled ? 'Required by DDoS protection; disable that feature before changing this setting.' : 'Visitors who reach this server directly get a 403, so nobody can get around Cloudflare. Turn it on only when the domain DNS record is proxied, or the site stops working.' }}</p>
             </div>
 
             <button type="submit" :disabled="form.processing" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60">

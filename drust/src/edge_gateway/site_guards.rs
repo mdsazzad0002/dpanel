@@ -2,11 +2,13 @@
 //! and S6): password-protected directories, folders nobody may fetch (an
 //! app's private folders, which its .htaccess would deny on Apache), folders
 //! where PHP never runs (an upload folder), hotlink protection for media
-//! files, and serving only requests that come through Cloudflare.
+//! files, Cloudflare-only access, and per-visitor request rate limits.
 
 use std::{
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
+    time::Instant,
 };
 
 use axum::{
@@ -36,6 +38,10 @@ pub struct SiteGuards {
     pub cloudflare_only: bool,
     /// Whether PHP and app requests pass the firewall first (S2).
     pub waf: super::waf::WafMode,
+    /// Apply a per-visitor request-rate limit before serving the site.
+    pub ddos_protection: bool,
+    /// Main website ID, shared by its aliases so they share one rate budget.
+    pub ddos_rate_limit_key: Option<String>,
 }
 
 /// A file extension refused under `folder` (empty: the whole site).
@@ -70,6 +76,26 @@ const CLOUDFLARE_RANGES: [&str; 22] = [
     "2a06:98c0::/29", "2c0f:f248::/32",
 ];
 
+const RATE_LIMIT_PER_MINUTE: f64 = 300.0;
+const RATE_LIMIT_BURST: f64 = 50.0;
+const RATE_LIMIT_MAX_KEYS: usize = 65_536;
+const RATE_LIMIT_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+const RATE_LIMIT_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+struct RateLimitBucket {
+    tokens: f64,
+    updated_at: Instant,
+    last_seen_at: Instant,
+}
+
+#[derive(Default)]
+struct RateLimitState {
+    buckets: HashMap<(String, IpAddr), RateLimitBucket>,
+    last_sweep: Option<Instant>,
+}
+
+static RATE_LIMIT_STATE: OnceLock<Mutex<RateLimitState>> = OnceLock::new();
+
 fn in_range(ip: IpAddr, range: &str) -> bool {
     let Ok(net) = range.parse::<crate::platform::firewall::IpNet>() else { return false };
     let bits = |ip: IpAddr| -> u128 {
@@ -101,6 +127,76 @@ fn peer(request: &Request<Body>) -> Option<IpAddr> {
         })
 }
 
+/// Trust Cloudflare's visitor-IP header only when the TCP peer is in its
+/// published network; direct clients cannot choose their own rate-limit key.
+fn client_ip(request: &Request<Body>) -> Option<IpAddr> {
+    let peer = peer(request)?;
+    if from_cloudflare(peer) {
+        return request
+            .headers()
+            .get("cf-connecting-ip")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<IpAddr>().ok())
+            .map(canonical_ip)
+            .filter(|ip| !ip.is_unspecified());
+    }
+
+    Some(peer)
+}
+
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        other => other,
+    }
+}
+
+fn rate_limit_allows(site_id: &str, ip: IpAddr, now: Instant) -> bool {
+    let state = RATE_LIMIT_STATE.get_or_init(|| Mutex::new(RateLimitState::default()));
+    let mut state = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    if state
+        .last_sweep
+        .is_none_or(|last| now.duration_since(last) >= RATE_LIMIT_SWEEP_INTERVAL)
+    {
+        state
+            .buckets
+            .retain(|_, bucket| now.duration_since(bucket.last_seen_at) < RATE_LIMIT_IDLE_TTL);
+        state.last_sweep = Some(now);
+    }
+
+    let key = (site_id.to_string(), ip);
+    if !state.buckets.contains_key(&key) {
+        if state.buckets.len() >= RATE_LIMIT_MAX_KEYS {
+            return false;
+        }
+        state.buckets.insert(
+            key.clone(),
+            RateLimitBucket {
+                tokens: RATE_LIMIT_BURST,
+                updated_at: now,
+                last_seen_at: now,
+            },
+        );
+    }
+
+    let Some(bucket) = state.buckets.get_mut(&key) else {
+        return false;
+    };
+    let elapsed = now.duration_since(bucket.updated_at).as_secs_f64();
+    bucket.tokens = (bucket.tokens + elapsed * RATE_LIMIT_PER_MINUTE / 60.0).min(RATE_LIMIT_BURST);
+    bucket.updated_at = now;
+    bucket.last_seen_at = now;
+    if bucket.tokens < 1.0 {
+        return false;
+    }
+
+    bucket.tokens -= 1.0;
+    true
+}
+
 pub fn from_cloudflare(ip: IpAddr) -> bool {
     CLOUDFLARE_RANGES.iter().any(|range| in_range(ip, range))
 }
@@ -126,6 +222,7 @@ pub fn check(site: &super::SiteConfig, request: &Request<Body>) -> Option<Respon
         && guards.denied_extensions.is_empty()
         && guards.hotlink_allowed_hosts.is_none()
         && !guards.cloudflare_only
+        && !guards.ddos_protection
     {
         return None;
     }
@@ -146,6 +243,18 @@ pub fn check(site: &super::SiteConfig, request: &Request<Body>) -> Option<Respon
     }
     if is_hotlinked(site, request, &path) {
         return Some(forbidden("Hotlinking is not allowed"));
+    }
+    if guards.ddos_protection
+        && !acme
+        && !client_ip(request).is_some_and(|ip| {
+            rate_limit_allows(
+                guards.ddos_rate_limit_key.as_deref().unwrap_or(site.id.as_str()),
+                ip,
+                Instant::now(),
+            )
+        })
+    {
+        return Some(rate_limited());
     }
     None
 }
@@ -232,6 +341,13 @@ fn referer_host(referer: &str) -> Option<String> {
 
 fn forbidden(message: &'static str) -> Response {
     let mut response = (StatusCode::FORBIDDEN, message).into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn rate_limited() -> Response {
+    let mut response = (StatusCode::TOO_MANY_REQUESTS, "Too many requests").into_response();
+    response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
@@ -473,5 +589,36 @@ mod tests {
     fn hotlinking_is_allowed_unless_turned_on() {
         let site = site(SiteGuards::default());
         assert!(check(&site, &request("/img/logo.png", Some("https://evil.test/"))).is_none());
+    }
+
+    #[test]
+    fn ddos_protection_limits_each_visitor_without_affecting_other_sites_or_acme() {
+        let mut protected = site(SiteGuards {
+            ddos_protection: true,
+            ..Default::default()
+        });
+        protected.id = "rate-limit-test-site".into();
+        let visitor = from("203.0.113.201", "/");
+        for _ in 0..RATE_LIMIT_BURST as usize {
+            assert!(check(&protected, &visitor).is_none());
+        }
+        assert_eq!(check(&protected, &visitor).unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
+
+        assert!(check(&site(SiteGuards::default()), &visitor).is_none());
+        assert!(check(&protected, &request("/.well-known/acme-challenge/token", None)).is_none());
+    }
+
+    #[test]
+    fn rate_limit_uses_cloudflare_visitor_ip_only_for_cloudflare_peers() {
+        let mut proxied = from("104.16.1.1", "/");
+        proxied.headers_mut().insert("cf-connecting-ip", HeaderValue::from_static("198.51.100.8"));
+        assert_eq!(client_ip(&proxied), Some("198.51.100.8".parse().unwrap()));
+
+        let mut direct = from("203.0.113.202", "/");
+        direct.headers_mut().insert("cf-connecting-ip", HeaderValue::from_static("198.51.100.8"));
+        assert_eq!(client_ip(&direct), Some("203.0.113.202".parse().unwrap()));
+
+        proxied.headers_mut().insert("cf-connecting-ip", HeaderValue::from_static("not-an-ip"));
+        assert_eq!(client_ip(&proxied), None);
     }
 }

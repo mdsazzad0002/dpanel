@@ -1,5 +1,34 @@
 {
     "siteProtection": {
+        "selection": {
+            "title": "Website বেছে নিন",
+            "help": "সুরক্ষা দেখতে বা বদলাতে একটি domain নির্বাচন করুন।",
+            "selected": "নির্বাচিত website-এর সেটিংস",
+            "protected": "সুরক্ষা চালু",
+            "noProtection": "কোনো সুরক্ষা চালু নেই",
+            "noMatches": "এই খোঁজে কোনো website মেলেনি।"
+        },
+        "ddos": {
+            "title": "DDoS সুরক্ষা",
+            "help": "নির্বাচিত website ও এর alias-গুলোর জন্য নিচের তিনটি সুরক্ষা স্তর চালু করুন।",
+            "enabled": "সুরক্ষা সক্রিয়",
+            "disabled": "সুরক্ষা বন্ধ",
+            "enable": "এই website-এর সব স্তর চালু করুন",
+            "limit": "Edge rate limit cache, redirect, static file ও application route-এর আগে কাজ করে।",
+            "cloudflareStepTitle": "Cloudflare proxy",
+            "cloudflareStep": "Website ও alias-গুলোর traffic স্বয়ংক্রিয়ভাবে Cloudflare দিয়ে পাঠায়।",
+            "originStepTitle": "Origin server lock",
+            "originStep": "Cloudflare এড়িয়ে server-এ সরাসরি request এলে তা প্রত্যাখ্যান করে।",
+            "rateStepTitle": "Request সীমা",
+            "rateStep": "প্রতি source IP-তে মিনিটে ৩০০টি request; একসঙ্গে সর্বোচ্চ ৫০টি burst।",
+            "requirementsTitle": "চালু করার আগে",
+            "requirements": "Zone পড়া ও DNS বদলানোর অনুমতিসহ CLOUDFLARE_API_TOKEN দিন। প্রতিটি domain-এ মিলে যাওয়া A, AAAA বা CNAME record থাকতে হবে। Setup ব্যর্থ হলে সুরক্ষা চালু হবে না। এই setting পরে বন্ধ করলেও Cloudflare DNS proxy চালু থাকবে।",
+            "volumetricNote": "এটি application-layer request flood সীমিত করে; server-এর network connection ভরিয়ে দেওয়া attack ঠেকাতে পারে না।",
+            "unsaved": "পরিবর্তন এখনো save হয়নি",
+            "enableAction": "সুরক্ষা চালু করুন",
+            "disableAction": "সুরক্ষা বন্ধ করুন",
+            "applying": "সেটিংস প্রয়োগ ও gateway reload হচ্ছে…"
+        },
         "firewall": {
             "off": "বন্ধ",
             "offHelp": "Request check করা হয় না।",
@@ -13,9 +42,9 @@
             "notInstalled": "এই server-এ firewall install করা নেই (এর জন্য libmodsecurity ও rule লাগবে: {cmd})। Setting রেখে দেওয়া হয়েছে এবং install হলে কার্যকর হবে।"
         },
         "title": "Site protection",
-        "intro": "কোনো folder-এ password চাওয়া, upload folder-এ PHP চলা বন্ধ করা, অন্য site-কে আপনার ছবি embed করতে না দেওয়া, শুধু Cloudflare-এর মাধ্যমে traffic নেওয়া এবং web application firewall দিয়ে request যাচাই করা। অন্য কিছু উত্তর দেওয়ার আগে edge gateway এগুলো check করে।",
+        "intro": "প্রতিটি website-কে request সীমা, Cloudflare, web application firewall, folder password, upload folder-এ PHP বন্ধ রাখা ও hotlink protection দিয়ে সুরক্ষিত করুন। অন্য কিছু উত্তর দেওয়ার আগে edge gateway এগুলো check করে।",
         "empty": "এখনও কোনো website নেই।",
-        "search": "Website খুঁজুন",
+        "search": "Website domain খুঁজুন",
         "on": "সুরক্ষা চালু",
         "folders": {
             "removeConfirm": "{path} থেকে {user}-কে সরাবেন?",

@@ -239,6 +239,10 @@ fn load_sites(
         Ok(rows) => apply_waf_modes(&mut guards, &rows),
         Err(error) => tracing::warn!(%error, "WAF modes unavailable; the firewall stays off"),
     }
+    match run_mysql(env, &format!("{DDOS_PROTECTION_SQL}{}", site_filter("WHERE"))) {
+        Ok(rows) => apply_ddos_protection(&mut guards, &rows),
+        Err(error) => tracing::warn!(%error, "DDoS protection settings unavailable; rate limiting stays off"),
+    }
     // Folders an installed app keeps private; a query of its own so a panel
     // whose migration has not run yet still gets the other guards.
     match run_mysql(env, &format!("{DENIED_PATHS_SQL}{}", site_filter("WHERE"))) {
@@ -595,10 +599,23 @@ fn parse_guard_settings(rows: &str) -> HashMap<String, super::SiteGuards> {
 
 const WAF_MODE_SQL: &str = "SELECT w.id,COALESCE(g.waf_mode,'detect') FROM websites w LEFT JOIN website_guard_settings g ON g.website_id=COALESCE(w.parent_id,w.id)";
 
+const DDOS_PROTECTION_SQL: &str = "SELECT w.id,COALESCE(g.ddos_enabled,0),COALESCE(w.parent_id,w.id) FROM websites w LEFT JOIN website_guard_settings g ON g.website_id=COALESCE(w.parent_id,w.id)";
+
 fn apply_waf_modes(guards: &mut HashMap<String, super::SiteGuards>, rows: &str) {
     for line in rows.lines() {
         if let Some((site, mode)) = line.split_once('\t') {
             guards.entry(site.trim().to_string()).or_default().waf = super::WafMode::parse(mode);
+        }
+    }
+}
+
+fn apply_ddos_protection(guards: &mut HashMap<String, super::SiteGuards>, rows: &str) {
+    for line in rows.lines() {
+        let mut columns = line.split('\t');
+        if let (Some(site), Some(enabled)) = (columns.next(), columns.next()) {
+            let guard = guards.entry(site.trim().to_string()).or_default();
+            guard.ddos_protection = matches!(enabled.trim(), "1" | "true");
+            guard.ddos_rate_limit_key = columns.next().map(str::trim).filter(|key| !key.is_empty()).map(str::to_string);
         }
     }
 }
@@ -1220,6 +1237,11 @@ mod tests {
         assert_eq!(guards["d"].waf, super::super::WafMode::Detect);
         assert_eq!(guards["e"].waf, super::super::WafMode::Off);
         assert!(guards["a"].cloudflare_only, "a WAF mode keeps the other guards");
+        apply_ddos_protection(&mut guards, "a\t1\ta\nb\t0\tb\nd\ttrue\ta\n");
+        assert!(guards["a"].ddos_protection && guards["d"].ddos_protection);
+        assert!(!guards["b"].ddos_protection);
+        assert_eq!(guards["a"].ddos_rate_limit_key.as_deref(), Some("a"));
+        assert_eq!(guards["d"].ddos_rate_limit_key.as_deref(), Some("a"));
         apply_denied_paths(&mut guards, "a\t/var/, /App,/\nb\tNULL\nf\t/cache\n");
         assert_eq!(&*guards["a"].denied_paths, ["/var".to_string(), "/app".to_string()]);
         assert!(guards["b"].denied_paths.is_empty());

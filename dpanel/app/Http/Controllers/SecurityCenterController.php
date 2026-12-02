@@ -183,6 +183,87 @@ class SecurityCenterController extends Controller
         ]);
     }
 
+    public function scanFindings(Request $request, string $token, int $scan): JsonResponse
+    {
+        $model = SecurityScan::query()->findOrFail($scan);
+        $this->authorizeWebsite($request->user(), $model->website_id);
+
+        if ($model->website_id === null) {
+            return response()->json(['findings' => [], 'truncated' => false]);
+        }
+
+        $website = Website::query()->visibleTo($request->user())->findOrFail($model->website_id);
+        $findings = SecurityFinding::query()
+            ->where('scan_id', $model->id)
+            ->where('website_id', $model->website_id)
+            ->whereNotNull('file_path')
+            ->latest('id')
+            ->limit(101)
+            ->get(['id', 'title', 'severity', 'file_path', 'line_number']);
+
+        return response()->json([
+            'findings' => $findings->take(100)->map(fn (SecurityFinding $finding) => [
+                'id' => $finding->id,
+                'title' => $finding->title,
+                'severity' => $finding->severity,
+                'file_path' => $finding->file_path,
+                'line_number' => $finding->line_number,
+                'file_available' => $this->resolveScanFindingFile($website, (string) $finding->file_path) !== null,
+            ])->values(),
+            'truncated' => $findings->count() > 100,
+        ]);
+    }
+
+    public function scanFindingFile(Request $request, string $token, int $scan, int $finding): \Symfony\Component\HttpFoundation\Response
+    {
+        $model = SecurityScan::query()->findOrFail($scan);
+        $this->authorizeWebsite($request->user(), $model->website_id);
+        abort_if($model->website_id === null, 404);
+
+        $finding = SecurityFinding::query()
+            ->where('scan_id', $model->id)
+            ->where('website_id', $model->website_id)
+            ->whereNotNull('file_path')
+            ->findOrFail($finding);
+        $website = Website::query()->visibleTo($request->user())->findOrFail($model->website_id);
+        $file = $this->resolveScanFindingFile($website, (string) $finding->file_path);
+        abort_if($file === null, 404);
+
+        $extension = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+        $imageType = match ($extension) {
+            'jpg', 'jpeg' => 'image/jpeg',
+            'png' => 'image/png',
+            default => null,
+        };
+        $asImage = $request->boolean('image');
+        abort_if($asImage && $imageType === null, 415, 'Only JPG and PNG files can be previewed as images.');
+        $size = filesize($file);
+        $maxBytes = $asImage ? 10 * 1024 * 1024 : 1024 * 1024;
+        if ($size === false || $size > $maxBytes) {
+            return response('This file is too large to preview.', 413, [
+                'Content-Type' => 'text/plain; charset=UTF-8',
+                'Cache-Control' => 'no-store',
+                'X-Content-Type-Options' => 'nosniff',
+            ]);
+        }
+
+        $headers = [
+            'Cache-Control' => 'no-store',
+            'Content-Security-Policy' => "sandbox; default-src 'none';",
+            'X-Content-Type-Options' => 'nosniff',
+        ];
+        if ($asImage) {
+            return response()->file($file, [...$headers, 'Content-Type' => $imageType]);
+        }
+
+        $contents = file_get_contents($file);
+        if ($contents === false) {
+            abort(500, 'Could not read the scanned file.');
+        }
+
+        return response($contents, 200, [...$headers, 'Content-Type' => 'text/plain; charset=UTF-8']);
+    }
+
     public function updateFinding(Request $request, string $token, int $finding): JsonResponse
     {
         $data = $request->validate(['status' => ['required', Rule::in(['open', 'ignored', 'resolved'])]]);
@@ -291,6 +372,7 @@ class SecurityCenterController extends Controller
         return Inertia::render('Security/SecurityScans', [
             'scans' => SecurityScan::query()
                 ->with('website:id,domain')
+                ->withCount(['findings as file_findings_count' => fn ($query) => $query->whereNotNull('file_path')])
                 ->when($websiteIds !== null, fn ($q) => $q->whereIn('website_id', $websiteIds))
                 ->latest('id')
                 ->paginate(50)
@@ -479,6 +561,7 @@ class SecurityCenterController extends Controller
             'scan_type' => $scan->scan_type,
             'status' => $scan->status,
             'files_scanned' => $scan->files_scanned,
+            'file_findings_count' => $scan->website_id === null ? 0 : (int) ($scan->file_findings_count ?? 0),
             'threats_found' => $scan->threats_found,
             'risk_score' => $scan->risk_score,
             'error' => $scan->error,
@@ -512,6 +595,36 @@ class SecurityCenterController extends Controller
             'first_seen_at' => $finding->first_seen_at?->toIso8601String(),
             'last_seen_at' => $finding->last_seen_at?->toIso8601String(),
         ];
+    }
+
+    private function resolveScanFindingFile(Website $website, string $relativePath): ?string
+    {
+        $relativePath = str_replace('\\', '/', $relativePath);
+        if (
+            $relativePath === ''
+            || str_starts_with($relativePath, '/')
+            || preg_match('/^[A-Za-z]:/', $relativePath) === 1
+            || str_contains($relativePath, "\0")
+        ) {
+            return null;
+        }
+
+        $parts = explode('/', $relativePath);
+        if (array_filter($parts, fn (string $part) => in_array($part, ['', '.', '..'], true)) !== []) {
+            return null;
+        }
+
+        $root = realpath((string) $website->root_path);
+        if (! is_string($root) || ! is_dir($root)) {
+            return null;
+        }
+
+        $file = realpath($root.DIRECTORY_SEPARATOR.implode(DIRECTORY_SEPARATOR, $parts));
+        if (! is_string($file) || ! is_file($file) || ! is_readable($file)) {
+            return null;
+        }
+
+        return str_starts_with($file, rtrim($root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR) ? $file : null;
     }
 
     /**

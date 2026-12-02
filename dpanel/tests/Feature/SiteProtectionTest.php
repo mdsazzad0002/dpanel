@@ -9,6 +9,8 @@ use App\Models\WebsiteProtectedDirectory;
 use App\Services\EdgeGatewayReloader;
 use App\Support\BasicAuthHash;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request as ClientRequest;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -219,6 +221,99 @@ class SiteProtectionTest extends TestCase
 
         $this->as($admin)->put("/dpt{$this->token}/rules/site-protection/{$site->id}/waf", ['waf_mode' => 'panic'])
             ->assertSessionHasErrors('waf_mode');
+    }
+
+    public function test_ddos_protection_proxies_dns_and_restores_the_previous_origin_setting_when_disabled(): void
+    {
+        $admin = $this->admin();
+        $site = $this->website($admin);
+        $this->reloaded = [];
+        config(['services.cloudflare.api_token' => 'test-cloudflare-token']);
+        Http::fake(function (ClientRequest $request) {
+            if ($request->method() === 'GET' && str_contains($request->url(), '/zones?')) {
+                return Http::response(['success' => true, 'result' => [['id' => 'zone-1', 'name' => 'shop.test']]]);
+            }
+            if ($request->method() === 'GET' && str_contains($request->url(), '/dns_records?')) {
+                return Http::response(['success' => true, 'result' => [[
+                    'id' => 'record-1', 'name' => 'shop.test', 'type' => 'A', 'proxied' => false,
+                ]]]);
+            }
+            if ($request->method() === 'PATCH' && str_ends_with($request->url(), '/dns_records/record-1')) {
+                return Http::response(['success' => true, 'result' => ['proxied' => true]]);
+            }
+
+            return Http::response(['success' => false, 'errors' => [['message' => 'Unexpected Cloudflare request.']]], 400);
+        });
+
+        $this->as($admin)->put("/dpt{$this->token}/rules/site-protection/{$site->id}/ddos", ['enabled' => true])
+            ->assertSessionHasNoErrors()->assertSessionHas('success');
+
+        $setting = WebsiteGuardSetting::query()->findOrFail($site->id);
+        $this->assertTrue($setting->ddos_enabled);
+        $this->assertTrue($setting->cloudflare_only);
+        $this->assertFalse($setting->ddos_cloudflare_only_before);
+        Http::assertSent(fn (ClientRequest $request) => $request->method() === 'PATCH'
+            && str_ends_with($request->url(), '/dns_records/record-1')
+            && $request->data() === ['proxied' => true]);
+        $this->assertEqualsCanonicalizing(['shop.test'], end($this->reloaded));
+
+        $this->as($admin)->put("/dpt{$this->token}/rules/site-protection/{$site->id}/ddos", ['enabled' => false])
+            ->assertSessionHasNoErrors()->assertSessionHas('success');
+        $setting->refresh();
+        $this->assertFalse($setting->ddos_enabled);
+        $this->assertFalse($setting->cloudflare_only);
+        $this->assertNull($setting->ddos_cloudflare_only_before);
+    }
+
+    public function test_ddos_protection_is_not_saved_if_cloudflare_proxy_setup_fails(): void
+    {
+        $admin = $this->admin();
+        $site = $this->website($admin);
+        $this->reloaded = [];
+        config(['services.cloudflare.api_token' => 'test-cloudflare-token']);
+        Http::fake(['api.cloudflare.com/*' => Http::response([
+            'success' => false, 'errors' => [['message' => 'Zone not found.']],
+        ], 403)]);
+
+        $this->as($admin)->put("/dpt{$this->token}/rules/site-protection/{$site->id}/ddos", ['enabled' => true])
+            ->assertSessionHas('error', 'DDoS protection was not enabled: Zone not found.');
+
+        $this->assertNull(WebsiteGuardSetting::query()->find($site->id));
+        $this->assertSame([], $this->reloaded);
+    }
+
+    public function test_ddos_protection_preflights_alias_records_before_proxying_any_domain(): void
+    {
+        $admin = $this->admin();
+        $site = $this->website($admin);
+        $this->website($admin, 'brand.test', $site->id);
+        $this->reloaded = [];
+        config(['services.cloudflare.api_token' => 'test-cloudflare-token']);
+        Http::fake(function (ClientRequest $request) {
+            if ($request->method() === 'GET' && str_contains($request->url(), '/zones?name=shop.test')) {
+                return Http::response(['success' => true, 'result' => [['id' => 'zone-shop', 'name' => 'shop.test']]]);
+            }
+            if ($request->method() === 'GET' && str_contains($request->url(), '/zones?name=brand.test')) {
+                return Http::response(['success' => true, 'result' => [['id' => 'zone-brand', 'name' => 'brand.test']]]);
+            }
+            if ($request->method() === 'GET' && str_contains($request->url(), '/zones/zone-shop/dns_records')) {
+                return Http::response(['success' => true, 'result' => [[
+                    'id' => 'record-shop', 'name' => 'shop.test', 'type' => 'A', 'proxied' => false,
+                ]]]);
+            }
+            if ($request->method() === 'GET' && str_contains($request->url(), '/zones/zone-brand/dns_records')) {
+                return Http::response(['success' => true, 'result' => []]);
+            }
+
+            return Http::response(['success' => false, 'errors' => [['message' => 'Unexpected Cloudflare request.']]], 400);
+        });
+
+        $this->as($admin)->put("/dpt{$this->token}/rules/site-protection/{$site->id}/ddos", ['enabled' => true])
+            ->assertSessionHas('error');
+
+        Http::assertNotSent(fn (ClientRequest $request) => $request->method() === 'PATCH');
+        $this->assertNull(WebsiteGuardSetting::query()->find($site->id));
+        $this->assertSame([], $this->reloaded);
     }
 
     public function test_saving_the_other_settings_keeps_the_firewall_mode(): void

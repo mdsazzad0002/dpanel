@@ -6,9 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Models\Website;
 use App\Models\WebsiteGuardSetting;
 use App\Models\WebsiteProtectedDirectory;
+use App\Services\AiGateway\PanelAi;
+use App\Services\Dns\CloudflareDnsProxy;
 use App\Services\EdgeGatewayReloader;
-use App\Support\Platform\PlatformCapabilities;
 use App\Support\BasicAuthHash;
+use App\Support\Platform\PlatformCapabilities;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -17,10 +19,10 @@ use Inertia\Inertia;
 use Inertia\Response;
 
 /**
- * Rules → Site Protection (tasks S5, S6, S2): password-protected folders,
- * folders where PHP never runs, hotlink protection, Cloudflare-only, and the
- * web application firewall. The edge gateway enforces
- * all three before redirects and the cache; an alias uses its main site's.
+ * Rules → Site Protection: password-protected folders, upload-folder PHP
+ * blocking, hotlink protection, Cloudflare-only, the web application firewall,
+ * and website-level DDoS rate limits. The edge gateway enforces these before
+ * redirects and the cache; an alias uses its main site's settings.
  */
 class SiteGuardController extends Controller
 {
@@ -32,7 +34,7 @@ class SiteGuardController extends Controller
 
     private const HOST = '/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i';
 
-    public function index(Request $request, PlatformCapabilities $capabilities): Response
+    public function index(Request $request, PlatformCapabilities $capabilities, PanelAi $ai): Response
     {
         $websites = $this->websites($request)->orderBy('domain')->get(['id', 'domain']);
         $ids = $websites->pluck('id');
@@ -61,10 +63,12 @@ class SiteGuardController extends Controller
                     'hotlink_allowed_hosts' => $setting?->hotlinkAllowedHosts() ?? [],
                     'cloudflare_only' => (bool) ($setting?->cloudflare_only ?? false),
                     'waf_mode' => (string) ($setting?->waf_mode ?? 'detect'),
+                    'ddos_enabled' => (bool) ($setting?->ddos_enabled ?? false),
                 ];
             })->values(),
             // Strictly true: an older drust does not report it at all.
             'wafAvailable' => ($capabilities->report()['capabilities']['waf'] ?? false) === true,
+            'aiAvailable' => $ai->available(),
         ]);
     }
 
@@ -127,13 +131,17 @@ class SiteGuardController extends Controller
             $denied['denied_extensions'] = collect($validated['denied_extensions'])->map(fn (string $entry) => $this->normalizeExtension($entry))->unique()->implode(',') ?: null;
         }
 
-        WebsiteGuardSetting::query()->updateOrCreate(['website_id' => $website->id], [
+        $setting = WebsiteGuardSetting::query()->firstOrNew(['website_id' => $website->id]);
+        $setting->fill([
             ...$denied,
             'no_php_paths' => $paths->implode(',') ?: null,
             'hotlink_protection' => (bool) $validated['hotlink_protection'],
             'hotlink_allowed_hosts' => $hosts->implode(',') ?: null,
-            'cloudflare_only' => (bool) ($validated['cloudflare_only'] ?? false),
+            'cloudflare_only' => $setting->ddos_enabled
+                ? true
+                : (bool) ($validated['cloudflare_only'] ?? false),
         ]);
+        $setting->save();
 
         return $this->applied($reloader, $website, 'Protection settings saved');
     }
@@ -152,6 +160,46 @@ class SiteGuardController extends Controller
             'detect' => 'The firewall now logs attacks without blocking',
             default => 'The firewall is off',
         });
+    }
+
+    public function updateDdos(
+        Request $request,
+        string $token,
+        string $website,
+        CloudflareDnsProxy $cloudflare,
+        EdgeGatewayReloader $reloader,
+    ): RedirectResponse {
+        $website = $this->website($request, $website);
+        $validated = $request->validate(['enabled' => ['required', 'boolean']]);
+        $setting = WebsiteGuardSetting::query()->firstOrNew(['website_id' => $website->id]);
+
+        if ($validated['enabled']) {
+            $domains = Website::query()->where('parent_id', $website->id)->pluck('domain')
+                ->push($website->domain)->map(fn ($domain) => (string) $domain)->unique()->values();
+            try {
+                $cloudflare->enableForDomains($domains->all());
+            } catch (\RuntimeException $exception) {
+                return back()->with('error', 'DDoS protection was not enabled: '.$exception->getMessage());
+            }
+
+            if (! $setting->ddos_enabled) {
+                $setting->ddos_cloudflare_only_before = (bool) $setting->cloudflare_only;
+            }
+            $setting->ddos_enabled = true;
+            $setting->cloudflare_only = true;
+            $setting->save();
+
+            return $this->applied($reloader, $website, 'DDoS protection enabled; Cloudflare proxy and origin-only access are on');
+        }
+
+        if ($setting->ddos_enabled) {
+            $setting->ddos_enabled = false;
+            $setting->cloudflare_only = (bool) ($setting->ddos_cloudflare_only_before ?? false);
+            $setting->ddos_cloudflare_only_before = null;
+            $setting->save();
+        }
+
+        return $this->applied($reloader, $website, 'DDoS rate limiting disabled; Cloudflare DNS proxy remains enabled');
     }
 
     /** `/Admin/` and `/admin` are the same folder to the gateway. */

@@ -15,6 +15,12 @@ const emit = defineEmits(['deleted']);
 const selected = ref(new Set());
 const deleting = ref(false);
 const message = ref(null);
+const expandedScan = ref(null);
+const scanFileFindings = ref([]);
+const filesLoading = ref(false);
+const filesError = ref('');
+const filesTruncated = ref(false);
+let filesRequest = 0;
 
 // Running scans cannot go, and the newest completed scan of each type feeds the score.
 const selectable = (scan) => !scan.protected && !['queued', 'running'].includes(scan.status);
@@ -29,6 +35,41 @@ const toggle = (id) => {
 const toggleAll = () => {
     selected.value = allSelected.value ? new Set() : new Set(selectableIds.value);
 };
+
+const toggleFiles = async (scan) => {
+    if (expandedScan.value === scan.id) {
+        expandedScan.value = null;
+        filesRequest++;
+        filesLoading.value = false;
+        return;
+    }
+
+    expandedScan.value = scan.id;
+    scanFileFindings.value = [];
+    filesError.value = '';
+    filesTruncated.value = false;
+    filesLoading.value = true;
+    const requestId = ++filesRequest;
+    try {
+        const { data } = await axios.get(props.panelRoute('security.center.scans.findings', { scan: scan.id }));
+        if (requestId !== filesRequest) return;
+        scanFileFindings.value = Array.isArray(data.findings) ? data.findings : [];
+        filesTruncated.value = Boolean(data.truncated);
+    } catch (e) {
+        if (requestId === filesRequest) {
+            filesError.value = e.response?.data?.message || t('security.scanHistory.filesLoadFailed');
+        }
+    } finally {
+        if (requestId === filesRequest) filesLoading.value = false;
+    }
+};
+
+const scanFileUrl = (scan, finding, image = false) => props.panelRoute('security.center.scans.findings.file', {
+    scan: scan.id,
+    finding: finding.id,
+    ...(image ? { image: 1 } : {}),
+});
+const isImage = (path) => /\.(?:png|jpe?g)$/i.test(path || '');
 
 watch(() => props.scans, () => {
     const ids = new Set(selectableIds.value);
@@ -110,10 +151,54 @@ const formatDate = (value) => (value ? new Date(value).toLocaleString() : '—')
                             <p v-else-if="scan.clamav?.error" class="max-w-xs text-xs text-amber-600">ClamAV: {{ scan.clamav.error }}</p>
                             <p v-if="scan.truncated" class="text-xs text-amber-600">{{ t('security.scanHistory.truncated') }}</p>
                         </td>
-                        <td class="px-3 py-2">{{ scan.files_scanned }}</td>
+                        <td class="px-3 py-2">
+                            {{ scan.files_scanned }}
+                            <button
+                                v-if="scan.file_findings_count > 0"
+                                type="button"
+                                class="mt-1 block whitespace-nowrap text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                                @click="toggleFiles(scan)"
+                            >
+                                {{ expandedScan === scan.id ? t('security.scanHistory.hideFiles') : t('security.scanHistory.viewFiles', { count: scan.file_findings_count }) }}
+                            </button>
+                        </td>
                         <td class="px-3 py-2">{{ scan.threats_found }}</td>
                         <td class="px-3 py-2">{{ scan.risk_score ?? '—' }}</td>
                         <td class="px-3 py-2 text-xs">{{ formatDate(scan.completed_at) }}</td>
+                    </tr>
+                    <tr v-if="expandedScan === scan.id" class="border-t border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-800/40">
+                        <td colspan="8" class="px-4 py-4">
+                            <p v-if="filesLoading" role="status" class="text-sm text-slate-500">{{ t('security.scanHistory.loadingFiles') }}</p>
+                            <p v-else-if="filesError" class="text-sm text-red-600 dark:text-red-400">{{ filesError }}</p>
+                            <p v-else-if="scanFileFindings.length === 0" class="text-sm text-slate-500">{{ t('security.scanHistory.noFileFindings') }}</p>
+                            <ul v-else class="space-y-2">
+                                <li v-for="finding in scanFileFindings" :key="finding.id" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                                    <span class="font-medium">{{ finding.title }}</span>
+                                    <code class="min-w-0 flex-1 break-all text-xs text-slate-500">{{ finding.file_path }}<span v-if="finding.line_number">:{{ finding.line_number }}</span></code>
+                                    <template v-if="finding.file_available">
+                                        <a
+                                            :href="scanFileUrl(scan, finding)"
+                                            target="_blank"
+                                            rel="noopener"
+                                            class="whitespace-nowrap text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                                        >
+                                            {{ t('security.scanHistory.viewRawFile') }}
+                                        </a>
+                                        <a
+                                            v-if="isImage(finding.file_path)"
+                                            :href="scanFileUrl(scan, finding, true)"
+                                            target="_blank"
+                                            rel="noopener"
+                                            class="whitespace-nowrap text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                                        >
+                                            {{ t('security.scanHistory.viewImage') }}
+                                        </a>
+                                    </template>
+                                    <span v-else class="whitespace-nowrap text-xs text-slate-400">{{ t('security.scanHistory.fileUnavailable') }}</span>
+                                </li>
+                            </ul>
+                            <p v-if="filesTruncated" class="mt-2 text-xs text-amber-700 dark:text-amber-300">{{ t('security.scanHistory.filesTruncated') }}</p>
+                        </td>
                     </tr>
                     <tr v-if="scans.length === 0">
                         <td colspan="8" class="px-3 py-4 text-center text-slate-500">{{ t('security.scanHistory.empty') }}</td>

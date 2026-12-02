@@ -580,6 +580,9 @@ Route::put('/rules/site-protection/{website}/settings', [SiteGuardController::cl
 Route::put('/rules/site-protection/{website}/waf', [SiteGuardController::class, 'updateWaf'])
     ->middleware('role_or_permission:admin|reseller|manage_websites')
     ->name('rules.site-protection.waf.update');
+Route::put('/rules/site-protection/{website}/ddos', [SiteGuardController::class, 'updateDdos'])
+    ->middleware('role_or_permission:admin|reseller|manage_websites')
+    ->name('rules.site-protection.ddos.update');
 
 // Rules → Port Share ================================================================
 Route::get('/rules/port-shares', [PortShareController::class, 'index'])
