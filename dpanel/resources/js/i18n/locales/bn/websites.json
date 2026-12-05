@@ -675,7 +675,12 @@
         "failed": "Key তৈরি করা যায়নি।",
         "copyFailed": "Clipboard-এ copy করা যায়নি।",
         "blockersTitle": "কী ইনস্টল হয়েছে, কিন্তু SSH এখনও এটি গ্রহণ করবে না",
-        "repairedPaths": "এই পাথগুলোর লেখার অনুমতি শুধু মালিকের জন্য রাখা হয়েছে, কারণ অন্য অ্যাকাউন্ট লিখতে পারে এমন ফোল্ডারের ভেতরের কী sshd গ্রহণ করে না:"
+        "repairedPaths": "এই পাথগুলোর লেখার অনুমতি শুধু মালিকের জন্য রাখা হয়েছে, কারণ অন্য অ্যাকাউন্ট লিখতে পারে এমন ফোল্ডারের ভেতরের কী sshd গ্রহণ করে না:",
+        "revoke": "Revoke",
+        "revoking": "Revoke হজ্ছে…",
+        "revokeConfirm": "এই key আর login করতে পারবে না। এটা দিয়ে যা deploy হচ্ছে সব বন্ধ হয়ে যাবে। Revoke করবেন?",
+        "revokeFailed": "Key revoke করা যায়নি।",
+        "noFingerprint": "Fingerprint পাওয়া যায়নি — ssh-keygen এই line পড়তে পারেনি, কিন্তু এটা install করা আছে।"
     },
     "phpInfo": {
         "pageTitle": "PHP Info - {domain}",

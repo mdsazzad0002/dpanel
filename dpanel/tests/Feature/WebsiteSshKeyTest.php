@@ -116,6 +116,70 @@ class WebsiteSshKeyTest extends TestCase
         $response->assertJsonPath('message', 'Login user has no home directory.');
     }
 
+    public function test_a_key_is_revoked_and_the_remaining_keys_come_back(): void
+    {
+        $admin = $this->admin();
+        $website = $this->website($admin);
+        Http::fake([
+            '*/api/v1/ssh-key/status' => Http::response(['success' => true, 'data' => ['keys' => []]]),
+            '*/api/v1/ssh-key/revoke' => Http::response([
+                'success' => true,
+                'data' => ['revoked' => 1, 'keys' => [['public_key' => 'ssh-ed25519 AAAB other', 'fingerprint' => 'SHA256:def']]],
+            ]),
+        ]);
+
+        $response = $this->as($admin)->delete(route('websites.ssh-key.revoke', ['id' => $website->id]), [
+            'fingerprint' => '256 SHA256:abc deploy (ED25519)',
+        ]);
+
+        $response->assertOk();
+        $response->assertJsonPath('revoked', 1);
+        $response->assertJsonPath('keys.0.fingerprint', 'SHA256:def');
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/api/v1/ssh-key/revoke')
+            && $request['site_owner'] === 'shop'
+            && $request['fingerprint'] === '256 SHA256:abc deploy (ED25519)');
+        $this->assertDatabaseHas('activity_logs', ['action' => 'website.ssh_key.revoke', 'subject_id' => $website->id]);
+    }
+
+    public function test_revoking_without_naming_a_key_is_rejected(): void
+    {
+        $admin = $this->admin();
+        $website = $this->website($admin);
+        Http::fake(['*/api/v1/ssh-key/status' => Http::response(['success' => true, 'data' => ['keys' => []]])]);
+
+        $response = $this->as($admin)->delete(route('websites.ssh-key.revoke', ['id' => $website->id]), []);
+
+        $response->assertStatus(422);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/api/v1/ssh-key/revoke'));
+    }
+
+    public function test_a_key_drust_does_not_have_becomes_a_422(): void
+    {
+        $admin = $this->admin();
+        $website = $this->website($admin);
+        Http::fake([
+            '*/api/v1/ssh-key/revoke' => Http::response(['success' => false, 'message' => 'That key is not installed for this website.'], 200),
+        ]);
+
+        $response = $this->as($admin)->delete(route('websites.ssh-key.revoke', ['id' => $website->id]), ['fingerprint' => 'SHA256:gone']);
+
+        $response->assertStatus(422);
+        $response->assertJsonPath('message', 'That key is not installed for this website.');
+        $this->assertDatabaseMissing('activity_logs', ['action' => 'website.ssh_key.revoke']);
+    }
+
+    public function test_someone_elses_website_cannot_have_its_keys_revoked(): void
+    {
+        $other = User::factory()->create();
+        $website = $this->website($other);
+        $reseller = User::factory()->create();
+        $reseller->assignRole('reseller');
+
+        $this->as($reseller)
+            ->delete(route('websites.ssh-key.revoke', ['id' => $website->id]), ['fingerprint' => 'SHA256:abc'])
+            ->assertNotFound();
+    }
+
     public function test_someone_elses_website_is_not_found(): void
     {
         $other = User::factory()->create();

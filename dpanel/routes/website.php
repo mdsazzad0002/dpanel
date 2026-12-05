@@ -208,6 +208,8 @@ Route::get('/websites/{id}/ssh-key', [WebsiteSshKeyController::class, 'index'])
     ->middleware('role_or_permission:admin|reseller|manage_websites')->name('websites.ssh-key.index');
 Route::post('/websites/{id}/ssh-key', [WebsiteSshKeyController::class, 'generate'])
     ->middleware(['role_or_permission:admin|reseller|manage_websites', 'throttle:6,1'])->name('websites.ssh-key.generate');
+Route::delete('/websites/{id}/ssh-key', [WebsiteSshKeyController::class, 'revoke'])
+    ->middleware(['role_or_permission:admin|reseller|manage_websites', 'throttle:20,1'])->name('websites.ssh-key.revoke');
 Route::get('/websites/{id}/terminal', [WebsiteTerminalController::class, 'index'])
     ->middleware('role_or_permission:admin|reseller|manage_websites')->name('websites.terminal.index');
 Route::post('/websites/{id}/terminal', [WebsiteTerminalController::class, 'execute'])

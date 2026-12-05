@@ -675,7 +675,12 @@
         "failed": "Key generation failed.",
         "copyFailed": "Could not copy to the clipboard.",
         "blockersTitle": "The key is installed, but SSH will still refuse it",
-        "repairedPaths": "These paths were made owner-writable only, because sshd refuses a key behind a folder other accounts may write:"
+        "repairedPaths": "These paths were made owner-writable only, because sshd refuses a key behind a folder other accounts may write:",
+        "revoke": "Revoke",
+        "revoking": "Revoking…",
+        "revokeConfirm": "This key will no longer be able to log in. Anything deploying with it will stop working. Revoke it?",
+        "revokeFailed": "Could not revoke the key.",
+        "noFingerprint": "Fingerprint unavailable — ssh-keygen could not read this line, but it is still installed."
     },
     "phpInfo": {
         "pageTitle": "PHP Info - {domain}",

@@ -52,6 +52,25 @@ const generate = async () => {
         }
     } catch (e) { error.value = e.message; } finally { busy.value = false; }
 };
+// Which key's Revoke button is working, so only that row is disabled.
+const revoking = ref('');
+const keyId = (key) => String(key?.fingerprint || key?.public_key || '');
+const revoke = async (key) => {
+    if (!confirm(t('websites.sshKey.revokeConfirm'))) return;
+    revoking.value = keyId(key); error.value = '';
+    try {
+        const response = await fetch(panelRoute('websites.ssh-key.revoke', { id: props.website.id }), {
+            method: 'DELETE', credentials: 'same-origin',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf.value, 'X-Requested-With': 'XMLHttpRequest' },
+            body: JSON.stringify({ fingerprint: key.fingerprint || null, public_key: key.public_key || null }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.message || Object.values(data.errors || {}).flat().join(' ') || t('websites.sshKey.revokeFailed'));
+        sshStatus.value = { ...sshStatus.value, keys: data.keys || [] };
+        // The panel above still shows a private key whose public half is gone.
+        if (result.value && keyId(result.value) === keyId(key)) result.value = null;
+    } catch (e) { error.value = e.message; } finally { revoking.value = ''; }
+};
 const copy = async (name, value) => {
     try {
         await navigator.clipboard.writeText(String(value || ''));
@@ -137,8 +156,12 @@ const downloadPrivateKey = () => {
                 </div>
                 <p v-if="sshStatus && !sshStatus.unavailable && !sshStatus.keys?.length" class="mt-4 text-sm text-slate-500">{{ t('websites.sshKey.noKeys') }}</p>
                 <div v-if="sshStatus?.keys?.length" class="mt-4 space-y-3">
-                    <article v-for="(key, index) in sshStatus.keys" :key="key.fingerprint" class="rounded-lg border p-3 dark:border-slate-700">
-                        <p class="text-sm font-medium">{{ t('websites.sshKey.keyNumber', { number: index + 1 }) }}</p><p class="mt-1 break-all font-mono text-xs text-slate-500">{{ key.fingerprint }}</p><pre class="mt-2 max-h-24 overflow-auto rounded bg-slate-50 p-2 text-xs dark:bg-slate-800"><code>{{ key.public_key }}</code></pre>
+                    <article v-for="(key, index) in sshStatus.keys" :key="keyId(key) || index" class="rounded-lg border p-3 dark:border-slate-700">
+                        <div class="flex flex-wrap items-start justify-between gap-2">
+                            <p class="text-sm font-medium">{{ t('websites.sshKey.keyNumber', { number: index + 1 }) }}</p>
+                            <button type="button" @click="revoke(key)" :disabled="!!revoking" class="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 disabled:opacity-50 dark:border-red-900 dark:text-red-300"><span v-if="revoking === keyId(key)" class="mr-1.5 inline-block h-3 w-3 animate-spin rounded-full border-2 border-red-600 border-r-transparent"></span><i v-else class="bi bi-trash3 mr-1.5" aria-hidden="true"></i>{{ revoking === keyId(key) ? t('websites.sshKey.revoking') : t('websites.sshKey.revoke') }}</button>
+                        </div>
+                        <p class="mt-1 break-all font-mono text-xs text-slate-500">{{ key.fingerprint || t('websites.sshKey.noFingerprint') }}</p><pre class="mt-2 max-h-24 overflow-auto rounded bg-slate-50 p-2 text-xs dark:bg-slate-800"><code>{{ key.public_key }}</code></pre>
                     </article>
                 </div>
             </section>
