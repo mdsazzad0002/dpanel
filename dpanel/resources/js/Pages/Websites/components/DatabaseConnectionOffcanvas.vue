@@ -77,6 +77,9 @@ const isBlocked = (db) => db.engine === 'mongodb'
                         <span v-if="isConnected(db)" class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                             <i class="bi bi-check-circle-fill"></i>{{ t('websites.dbPanel.connected') }}
                         </span>
+                        <span v-else-if="db.detected" class="inline-flex items-center gap-1 rounded-full bg-slate-500/10 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-500/20 dark:text-slate-300">
+                            <i class="bi bi-file-earmark-text"></i>{{ t('websites.dbPanel.detectedFile') }}
+                        </span>
                     </div>
                 </div>
                 <div class="mt-3 flex items-center justify-between gap-2">

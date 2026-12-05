@@ -226,6 +226,7 @@
         "foreign": "Project config {name}-কে দেখায়, যা এই website-এর database নয়।",
         "user": "User: {user}",
         "connected": "যুক্ত",
+        "detectedFile": "প্রজেক্ট ফাইল",
         "requiresMysql": "{app}-এর জন্য MySQL/MariaDB লাগে",
         "unsupportedEngine": "{engine} এই প্রজেক্টের কনফিগে লেখা যায় না",
         "connecting": "যুক্ত হচ্ছে…",

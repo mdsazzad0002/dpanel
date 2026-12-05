@@ -242,7 +242,7 @@ const checkWebsiteStatus = async () => {
                     :disabled="databaseConnectLoading"
                     :title="singleDatabaseConnected ? t('websites.quick.reconnectName', { name: databaseConnection.database_name }) : t('websites.quick.connectName', { name: databaseConnection.database_name })"
                     class="flex w-full items-center gap-3 rounded-xl border border-cyan-200 bg-cyan-50/50 px-3.5 py-2.5 text-left text-[13px] font-medium text-cyan-700 transition hover:border-cyan-300 hover:bg-cyan-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-cyan-800 dark:bg-cyan-500/10 dark:text-cyan-400"
-                    @click="connectProjectDatabase()">
+                    @click="connectProjectDatabase(String(availableDatabases[0]?.id || ''))">
                     <i :class="['bi text-base', singleDatabaseConnected ? 'bi-arrow-repeat' : 'bi-database-check']"></i>
                     {{ databaseConnectLoading ? t('websites.quick.connectingDb') : (singleDatabaseConnected ? t('websites.quick.reconnectApp', { app: detectedAppLabel }) : t('websites.quick.connectApp', { app: detectedAppLabel })) }}
                 </button>

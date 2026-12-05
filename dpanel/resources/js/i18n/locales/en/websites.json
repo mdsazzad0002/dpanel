@@ -226,6 +226,7 @@
         "foreign": "Project config points at {name}, which isn't one of this website's databases.",
         "user": "User: {user}",
         "connected": "Connected",
+        "detectedFile": "Project file",
         "requiresMysql": "{app} requires MySQL/MariaDB",
         "unsupportedEngine": "{engine} can't be written into this project's config",
         "connecting": "Connecting…",

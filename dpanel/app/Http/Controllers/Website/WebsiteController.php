@@ -64,6 +64,12 @@ class WebsiteController extends Controller
 
     private const DEFAULT_SITE_DIR = 'public_html';
 
+    /**
+     * Marks a row that stands for a .sqlite file found in the website's root
+     * rather than a database record, so its path travels as the row's id.
+     */
+    private const SQLITE_FILE_ID_PREFIX = 'file:';
+
     private const PHP_SETTINGS_TABLE = 'php_management_settings';
 
     private const PHP_STATE_KEY = 'state';
@@ -1068,29 +1074,55 @@ class WebsiteController extends Controller
         $root = rtrim((string) ($inspection['root_path'] ?? ''), '/');
         [$framework, $configPath] = $target;
         $validated = $request->validate(['database_id' => ['nullable', 'string']]);
-        $databaseQuery = DatabaseRequest::query()
-            ->visibleTo($request->user())
-            ->whereRaw('LOWER(domain) = ?', [strtolower((string) ($website['domain'] ?? ''))])
-            ->where('status', 'active');
-        $database = ! empty($validated['database_id'])
-            ? (clone $databaseQuery)->whereKey($validated['database_id'])->first()
-            : (clone $databaseQuery)->latest()->first();
-        if ($database === null) {
-            return response()->json(['success' => false, 'message' => 'No active database is assigned to this website domain.'], 422);
-        }
-        $isPostgresql = $database->isPostgresql();
-        if ($isPostgresql && $framework === 'wordpress') {
-            return response()->json(['success' => false, 'message' => 'WordPress only runs on MySQL/MariaDB. Connect a MariaDB database instead.'], 422);
-        }
-        if ($database->isMongodb()) {
-            return response()->json(['success' => false, 'message' => 'A MongoDB database cannot be written into a PHP framework\'s SQL configuration.'], 422);
-        }
-        $isSqlite = $database->isSqlite();
-        if ($isSqlite && $framework === 'wordpress') {
-            return response()->json(['success' => false, 'message' => 'WordPress only runs on MySQL/MariaDB. Connect a MariaDB database instead.'], 422);
-        }
-        if ($isSqlite && $database->sqliteFilePath() === '') {
-            return response()->json(['success' => false, 'message' => 'The SQLite record has no file path.'], 422);
+        $databaseId = trim((string) ($validated['database_id'] ?? ''));
+
+        // A row the panel found as a file in the website's root carries its
+        // path instead of a record id, so there is nothing to look up.
+        if (str_starts_with($databaseId, self::SQLITE_FILE_ID_PREFIX)) {
+            $path = substr($databaseId, strlen(self::SQLITE_FILE_ID_PREFIX));
+            $error = $this->sqliteFileError($website, $path, $framework);
+            if ($error !== null) {
+                return response()->json(['success' => false, 'message' => $error], 422);
+            }
+            $connection = ['engine' => DatabaseRequest::ENGINE_SQLITE, 'name' => $path, 'user' => '', 'password' => '', 'host' => '', 'port' => 0, 'label' => 'SQLite'];
+        } else {
+            $databaseQuery = DatabaseRequest::query()
+                ->visibleTo($request->user())
+                ->whereRaw('LOWER(domain) = ?', [strtolower((string) ($website['domain'] ?? ''))])
+                ->where('status', 'active');
+            $database = $databaseId !== ''
+                ? (clone $databaseQuery)->whereKey($databaseId)->first()
+                : (clone $databaseQuery)->latest()->first();
+            if ($database === null) {
+                return response()->json(['success' => false, 'message' => 'No active database is assigned to this website domain.'], 422);
+            }
+            $isPostgresql = $database->isPostgresql();
+            if ($isPostgresql && $framework === 'wordpress') {
+                return response()->json(['success' => false, 'message' => 'WordPress only runs on MySQL/MariaDB. Connect a MariaDB database instead.'], 422);
+            }
+            if ($database->isMongodb()) {
+                return response()->json(['success' => false, 'message' => 'A MongoDB database cannot be written into a PHP framework\'s SQL configuration.'], 422);
+            }
+            $isSqlite = $database->isSqlite();
+            if ($isSqlite && $framework === 'wordpress') {
+                return response()->json(['success' => false, 'message' => 'WordPress only runs on MySQL/MariaDB. Connect a MariaDB database instead.'], 422);
+            }
+            if ($isSqlite && $database->sqliteFilePath() === '') {
+                return response()->json(['success' => false, 'message' => 'The SQLite record has no file path.'], 422);
+            }
+            $connection = [
+                'engine' => $isSqlite
+                    ? DatabaseRequest::ENGINE_SQLITE
+                    : ($isPostgresql ? DatabaseRequest::ENGINE_POSTGRESQL : DatabaseRequest::ENGINE_MARIADB),
+                // A SQLite "name" is the path of its file, which is what the
+                // framework's DB_DATABASE has to hold.
+                'name' => $isSqlite ? $database->sqliteFilePath() : (string) $database->database_name,
+                'user' => (string) $database->database_user,
+                'password' => (string) $database->database_password,
+                'host' => $isSqlite ? '' : (string) ($database->database_host ?: '127.0.0.1'),
+                'port' => $isPostgresql ? (int) config('postgresql.port', 5432) : 3306,
+                'label' => $isSqlite ? 'SQLite' : ($isPostgresql ? 'PostgreSQL' : 'MariaDB'),
+            ];
         }
 
         $client = Http::acceptJson()->asJson()->timeout((int) config('dpanel.execution_api_timeout', 60));
@@ -1102,17 +1134,13 @@ class WebsiteController extends Controller
             'site_owner' => (string) ($website['site_owner'] ?? ''),
             'framework' => $framework,
             'config_path' => $configPath,
-            // A SQLite "name" is the path of its file, which is what the
-            // framework's DB_DATABASE has to hold.
-            'database_name' => $isSqlite ? $database->sqliteFilePath() : (string) $database->database_name,
-            'database_user' => (string) $database->database_user,
-            'database_password' => (string) $database->database_password,
-            'database_host' => $isSqlite ? '' : (string) ($database->database_host ?: '127.0.0.1'),
+            'database_name' => $connection['name'],
+            'database_user' => $connection['user'],
+            'database_password' => $connection['password'],
+            'database_host' => $connection['host'],
             // drust writes the matching driver (pgsql / Postgre / postgre or the MySQL ones).
-            'engine' => $isSqlite
-                ? DatabaseRequest::ENGINE_SQLITE
-                : ($isPostgresql ? DatabaseRequest::ENGINE_POSTGRESQL : DatabaseRequest::ENGINE_MARIADB),
-            'database_port' => $isPostgresql ? (int) config('postgresql.port', 5432) : 3306,
+            'engine' => $connection['engine'],
+            'database_port' => $connection['port'],
         ]);
         $json = $response->json();
         if (! $response->successful() || ! ($json['success'] ?? false)) {
@@ -1131,9 +1159,35 @@ class WebsiteController extends Controller
         return response()->json(['success' => true, 'message' => sprintf(
             '%s database connected successfully (%s: %s).',
             $frameworkLabel,
-            $isSqlite ? 'SQLite' : ($isPostgresql ? 'PostgreSQL' : 'MariaDB'),
-            $isSqlite ? $database->sqliteFilePath() : $database->database_name,
+            $connection['label'],
+            $connection['name'],
         )]);
+    }
+
+    /**
+     * Why a .sqlite file found in the website's root cannot be connected, or
+     * null when it can. drust checks the path again before writing, but the
+     * panel refuses an unusable one with a message the user can act on.
+     */
+    private function sqliteFileError(array $website, string $path, string $framework): ?string
+    {
+        if ($framework === 'wordpress') {
+            return 'WordPress only runs on MySQL/MariaDB. Connect a MariaDB database instead.';
+        }
+        $root = rtrim((string) ($website['root_path'] ?? ''), '/');
+        if ($root === '' || ! str_starts_with($path, $root.'/') || str_contains($path, '..')
+            || ! str_ends_with(strtolower($path), '.sqlite')) {
+            return 'That SQLite file is not inside this website.';
+        }
+        try {
+            if (! $this->filemanagerService->fileExists($path)) {
+                return 'The SQLite file no longer exists at '.$path.'.';
+            }
+        } catch (\Throwable) {
+            // Fall through: drust refuses a missing file when it writes.
+        }
+
+        return null;
     }
 
     /**
@@ -1222,8 +1276,21 @@ class WebsiteController extends Controller
 
             return ! $isPath && (string) $database->database_name === $connectedName;
         });
+        if ($match !== null) {
+            return $match->id;
+        }
+        // The project may point at a .sqlite file that has no record of its
+        // own; that file is a row here too, so mark it connected.
+        if (str_ends_with(strtolower($fileName), '.sqlite')) {
+            foreach ($this->detectedSqliteFiles($website, $candidates) as $row) {
+                $path = (string) $row['sqlite_path'];
+                if ($path === $connectedName || basename($path) === $fileName) {
+                    return (string) $row['id'];
+                }
+            }
+        }
 
-        return $match?->id;
+        return null;
     }
 
     public function installProjectDependencies(Request $request, string $token, string $id): JsonResponse
@@ -1490,22 +1557,71 @@ class WebsiteController extends Controller
             ->latest()
             ->get();
 
+        $rows = $databaseRequests->map(fn (DatabaseRequest $database): array => [
+            'id' => $database->id,
+            'database_name' => $database->database_name,
+            'database_user' => $database->database_user,
+            'engine' => in_array((string) $database->engine, [
+                DatabaseRequest::ENGINE_POSTGRESQL,
+                DatabaseRequest::ENGINE_MONGODB,
+                DatabaseRequest::ENGINE_SQLITE,
+            ], true) ? (string) $database->engine : DatabaseRequest::ENGINE_MARIADB,
+            'sqlite_path' => $database->sqliteFilePath(),
+            'detected' => false,
+        ])->values()->all();
+        $rows = array_merge($rows, $this->detectedSqliteFiles($website, $databaseRequests));
+        $first = $databaseRequests->first();
+
         return [
-            'available' => $databaseRequests->isNotEmpty(),
-            'database_name' => $databaseRequests->first()?->database_name,
-            'status' => $databaseRequests->first()?->status,
-            'databases' => $databaseRequests->map(fn (DatabaseRequest $database): array => [
-                'id' => $database->id,
-                'database_name' => $database->database_name,
-                'database_user' => $database->database_user,
-                'engine' => in_array((string) $database->engine, [
-                    DatabaseRequest::ENGINE_POSTGRESQL,
-                    DatabaseRequest::ENGINE_MONGODB,
-                    DatabaseRequest::ENGINE_SQLITE,
-                ], true) ? (string) $database->engine : DatabaseRequest::ENGINE_MARIADB,
-                'sqlite_path' => $database->sqliteFilePath(),
-            ])->values()->all(),
+            'available' => $rows !== [],
+            'database_name' => $first?->database_name ?? ($rows[0]['database_name'] ?? null),
+            // A file that is simply there is as usable as a synced record.
+            'status' => $first?->status ?? ($rows === [] ? null : 'active'),
+            'databases' => $rows,
         ];
+    }
+
+    /**
+     * SQLite files that already sit in a website's root — a Laravel project
+     * cloned with its database/database.sqlite, say — have no database
+     * record, so the panel would list no row, and no Connect button, for the
+     * very database the project runs on. They are surfaced as file-backed
+     * rows whose id carries the path behind {@see self::SQLITE_FILE_ID_PREFIX}.
+     *
+     * @param  \Illuminate\Support\Collection<int, DatabaseRequest>  $records
+     * @return list<array<string, mixed>>
+     */
+    private function detectedSqliteFiles(array $website, $records): array
+    {
+        $root = rtrim((string) ($website['root_path'] ?? ''), '/');
+        if ($root === '') {
+            return [];
+        }
+        $known = $records->map(fn (DatabaseRequest $database): string => $database->sqliteFilePath())
+            ->filter()
+            ->values()
+            ->all();
+        $found = [];
+        // Laravel and CodeIgniter keep the file in database/; a project that
+        // drops it in the root is still worth offering.
+        foreach ([$root.'/database/*.sqlite', $root.'/*.sqlite'] as $pattern) {
+            foreach ((array) @glob($pattern) as $path) {
+                $path = (string) $path;
+                if (isset($found[$path]) || in_array($path, $known, true) || ! @is_file($path)) {
+                    continue;
+                }
+                $found[$path] = [
+                    'id' => self::SQLITE_FILE_ID_PREFIX.$path,
+                    'database_name' => basename($path),
+                    'database_user' => '',
+                    'engine' => DatabaseRequest::ENGINE_SQLITE,
+                    'sqlite_path' => $path,
+                    'detected' => true,
+                ];
+            }
+        }
+
+        return array_values($found);
     }
 
     /**
