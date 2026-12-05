@@ -9,8 +9,7 @@ use crate::platform::{
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -70,45 +69,7 @@ pub fn generate_ssh_key(name: &str, comment: &str) -> Result<Value, String> {
         .to_string();
 
     let home = PathBuf::from(&user.home);
-    if !home.is_dir() {
-        return Err("Login user's home directory does not exist.".into());
-    }
-    let ssh_dir = home.join(".ssh");
-    if fs::symlink_metadata(&ssh_dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        return Err("Refusing to install a key through a symbolic .ssh directory.".into());
-    }
-    fs::create_dir_all(&ssh_dir)
-        .map_err(|error| format!("Unable to create .ssh directory: {error}"))?;
-    let authorized_keys = ssh_dir.join("authorized_keys");
-    if fs::symlink_metadata(&authorized_keys)
-        .is_ok_and(|metadata| metadata.file_type().is_symlink())
-    {
-        return Err("Refusing to install a key through a symbolic authorized_keys file.".into());
-    }
-    let existing = fs::read_to_string(&authorized_keys).unwrap_or_default();
-    if !existing.lines().any(|line| line.trim() == public_key) {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&authorized_keys)
-            .map_err(|error| format!("Unable to open authorized_keys: {error}"))?;
-        writeln!(file, "{public_key}")
-            .map_err(|error| format!("Unable to install public key: {error}"))?;
-    }
-    let owner = crate::platform::accounts()
-        .lookup(name)
-        .map_err(|error| error.to_string())?;
-    crate::platform::files()
-        .set_owner(&ssh_dir, &owner)
-        .and_then(|_| crate::platform::files().set_owner(&authorized_keys, &owner))
-        .map_err(|error| format!("Unable to set SSH key ownership: {error}"))?;
-    crate::platform::files()
-        .set_mode(&ssh_dir, crate::platform::fs::FileMode::PrivateDir)
-        .and_then(|_| {
-            crate::platform::files()
-                .set_mode(&authorized_keys, crate::platform::fs::FileMode::Private)
-        })
-        .map_err(|error| format!("Unable to set SSH key permissions: {error}"))?;
+    crate::authorized_keys::install(name, &home, public_key)?;
 
     // sshd may still refuse this key: its own policy, the account's shell, or
     // a home directory other accounts may write. Say so rather than report a
@@ -210,13 +171,7 @@ fn session_counts() -> BTreeMap<String, usize> {
 }
 
 fn authorized_key_count(home: &str) -> usize {
-    fs::read_to_string(Path::new(home).join(".ssh/authorized_keys"))
-        .map(|text| {
-            text.lines()
-                .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
-                .count()
-        })
-        .unwrap_or(0)
+    crate::authorized_keys::count(Path::new(home))
 }
 
 pub fn allowed_shells() -> Vec<String> {
@@ -314,6 +269,31 @@ fn find_user(name: &str) -> Result<PasswdEntry, String> {
         .into_iter()
         .find(|entry| entry.name == name)
         .ok_or_else(|| format!("{name} is not a manageable login user."))
+}
+
+/// The keys installed for a login account, each with its fingerprint, so the
+/// panel can show them one by one instead of only a count.
+pub fn list_ssh_keys(name: &str) -> Result<Value, String> {
+    let user = find_user(name)?;
+
+    Ok(json!({"user": name, "keys": crate::authorized_keys::list(Path::new(&user.home))}))
+}
+
+/// Takes one key out of a login account's `authorized_keys`.
+pub fn revoke_ssh_key(
+    name: &str,
+    fingerprint: Option<&str>,
+    public_key: Option<&str>,
+) -> Result<Value, String> {
+    let user = find_user(name)?;
+    let (revoked, keys) = crate::authorized_keys::revoke(
+        name,
+        Path::new(&user.home),
+        fingerprint,
+        public_key,
+    )?;
+
+    Ok(json!({"user": name, "revoked": revoked, "keys": keys}))
 }
 
 pub fn set_shell(name: &str, shell: &str) -> Result<String, String> {

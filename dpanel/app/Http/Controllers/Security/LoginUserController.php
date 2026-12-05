@@ -48,12 +48,18 @@ class LoginUserController extends Controller
         $this->authorizeOwner($request);
 
         $validated = $request->validate([
-            'action' => ['required', 'in:set_shell,lock,unlock,set_password,end_sessions,generate_ssh_key'],
+            'action' => ['required', 'in:set_shell,lock,unlock,set_password,end_sessions,generate_ssh_key,list_ssh_keys,revoke_ssh_key'],
             'user' => ['required', 'string', 'max:32', 'regex:/^[a-z_][a-z0-9_.-]*\$?$/i'],
             'shell' => ['required_if:action,set_shell', 'nullable', 'string', 'max:128', 'regex:#^/[A-Za-z0-9/_.-]+$#'],
             'password' => ['required_if:action,set_password', 'nullable', 'string', 'min:6', 'max:128'],
             'comment' => ['required_if:action,generate_ssh_key', 'nullable', 'string', 'max:120', 'regex:/^[^\r\n]+$/'],
+            'fingerprint' => ['nullable', 'string', 'max:255', 'regex:/^[^\r\n]+$/'],
+            'public_key' => ['nullable', 'string', 'max:16384', 'regex:/^[^\r\n]+$/'],
         ]);
+        if ($validated['action'] === 'revoke_ssh_key'
+            && blank($validated['fingerprint'] ?? null) && blank($validated['public_key'] ?? null)) {
+            return response()->json(['ok' => false, 'message' => 'Name the key to revoke by its fingerprint or its public key.'], 422);
+        }
 
         $payload = array_filter([
             'action' => $validated['action'],
@@ -61,6 +67,8 @@ class LoginUserController extends Controller
             'shell' => $validated['shell'] ?? null,
             'password' => $validated['password'] ?? null,
             'comment' => $validated['comment'] ?? null,
+            'fingerprint' => $validated['fingerprint'] ?? null,
+            'public_key' => $validated['public_key'] ?? null,
         ], fn ($value) => $value !== null);
 
         try {
@@ -69,10 +77,13 @@ class LoginUserController extends Controller
             return response()->json(['ok' => false, 'message' => $e->getMessage()], 422);
         }
 
-        $this->activity->log('login_user.'.$validated['action'], null, array_filter([
-            'user' => $validated['user'],
-            'shell' => $validated['shell'] ?? null,
-        ]), $request);
+        if ($validated['action'] !== 'list_ssh_keys') {
+            $this->activity->log('login_user.'.$validated['action'], null, array_filter([
+                'user' => $validated['user'],
+                'shell' => $validated['shell'] ?? null,
+                'fingerprint' => $validated['fingerprint'] ?? null,
+            ]), $request);
+        }
 
         return response()->json(['ok' => true, 'message' => $result['message'], ...($result['key'] ?? [])])->header('Cache-Control', 'no-store, private');
     }
@@ -92,7 +103,9 @@ class LoginUserController extends Controller
 
         return $payload === null ? (array) ($json['data'] ?? []) : [
             'message' => (string) ($json['message'] ?? 'Done.'),
-            'key' => ($payload['action'] ?? '') === 'generate_ssh_key' ? (array) ($json['data'] ?? []) : null,
+            'key' => in_array($payload['action'] ?? '', ['generate_ssh_key', 'list_ssh_keys', 'revoke_ssh_key'], true)
+                ? (array) ($json['data'] ?? [])
+                : null,
         ];
     }
 }

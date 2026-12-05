@@ -1,6 +1,7 @@
 mod admin;
 mod api;
 mod app;
+mod authorized_keys;
 mod cron;
 mod database;
 mod dns_lookup;

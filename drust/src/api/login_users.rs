@@ -24,6 +24,11 @@ struct Request {
     shell: Option<String>,
     password: Option<String>,
     comment: Option<String>,
+    /// Either an `ssh-keygen -lf` line, or just its `SHA256:…` token.
+    fingerprint: Option<String>,
+    /// The exact `authorized_keys` line, for a key `ssh-keygen` cannot read
+    /// and so has no fingerprint to name it by.
+    public_key: Option<String>,
 }
 
 async fn list(
@@ -47,6 +52,31 @@ async fn control(
 ) -> impl IntoResponse {
     if let Err(error) = check_token(&state, &headers) {
         return error.into_response();
+    }
+    if request.action == "list_ssh_keys" {
+        let result =
+            tokio::task::spawn_blocking(move || login_users::list_ssh_keys(request.user.trim()))
+                .await;
+        return match result {
+            Ok(Ok(data)) => ApiResponse::ok_data("SSH keys loaded.", data).into_response(),
+            Ok(Err(error)) => ApiResponse::error(&error).into_response(),
+            Err(error) => ApiResponse::error(&format!("Failed: {error}")).into_response(),
+        };
+    }
+    if request.action == "revoke_ssh_key" {
+        let result = tokio::task::spawn_blocking(move || {
+            login_users::revoke_ssh_key(
+                request.user.trim(),
+                request.fingerprint.as_deref(),
+                request.public_key.as_deref(),
+            )
+        })
+        .await;
+        return match result {
+            Ok(Ok(data)) => ApiResponse::ok_data("SSH key revoked.", data).into_response(),
+            Ok(Err(error)) => ApiResponse::error(&error).into_response(),
+            Err(error) => ApiResponse::error(&format!("Failed: {error}")).into_response(),
+        };
     }
     if request.action == "generate_ssh_key" {
         let result = tokio::task::spawn_blocking(move || {

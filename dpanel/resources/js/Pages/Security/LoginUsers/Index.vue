@@ -27,6 +27,9 @@ const search = ref('');
 const onlyLoginable = ref(true);
 const selectedName = ref('');
 const keyResult = ref(null);
+// The keys already installed for the open account, so they can be revoked one
+// by one instead of only counted.
+const installedKeys = ref([]);
 
 const selectedUser = computed(() => users.value.find((user) => user.name === selectedName.value) || null);
 const filteredUsers = computed(() => {
@@ -64,14 +67,32 @@ const load = async () => {
 // axios sends the always-fresh XSRF-TOKEN cookie; the <meta> CSRF token goes
 // stale after login (Inertia never reloads it), which made every action 419.
 const runAction = async (payload) => {
-    pendingAction.value = payload.action; error.value = ''; notice.value = '';
+    // Listing keys is what the drawer does on open: it is not an action the
+    // person took, so it must not clear their notice or claim the spinner.
+    const isListing = payload.action === 'list_ssh_keys';
+    if (!isListing) { pendingAction.value = payload.action; error.value = ''; notice.value = ''; }
     if (payload.action === 'generate_ssh_key') keyResult.value = null;
     try {
         const { data } = await window.axios.post(panelRoute('security.login-users.control'), payload);
+        if (isListing) { installedKeys.value = data.keys || []; return; }
         notice.value = data.message;
         if (payload.action === 'generate_ssh_key') keyResult.value = data;
+        if (payload.action === 'revoke_ssh_key') {
+            installedKeys.value = data.keys || [];
+            // The panel above still offers a private key whose public half is gone.
+            const gone = payload.fingerprint || payload.public_key;
+            if (keyResult.value && [keyResult.value.fingerprint, keyResult.value.public_key].includes(gone)) keyResult.value = null;
+        }
         await load();
-    } catch (e) { error.value = errorMessage(e, t('security.loginUsers.index.actionFailed')); } finally { pendingAction.value = ''; }
+        if (payload.action === 'generate_ssh_key') await loadKeys(payload.user);
+    } catch (e) {
+        error.value = errorMessage(e, t('security.loginUsers.index.actionFailed'));
+    } finally { if (!isListing) pendingAction.value = ''; }
+};
+
+const loadKeys = async (name) => {
+    installedKeys.value = [];
+    if (name) await runAction({ action: 'list_ssh_keys', user: name });
 };
 
 onMounted(load);
@@ -143,7 +164,7 @@ onMounted(load);
                                 <p class="truncate text-xs text-slate-500 dark:text-slate-400">uid {{ user.uid }} · {{ user.home }} · {{ user.shell }} · {{ t('security.loginUsers.index.sshKeys', { count: user.ssh_keys }) }}</p>
                             </div>
                         </div>
-                        <button type="button" class="shrink-0 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" @click="selectedName = user.name; keyResult = null; notice = ''; error = ''">
+                        <button type="button" class="shrink-0 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" @click="selectedName = user.name; keyResult = null; notice = ''; error = ''; loadKeys(user.name)">
                             <i class="bi bi-sliders mr-1"></i>{{ t('security.loginUsers.index.manage') }}
                         </button>
                     </li>
@@ -151,6 +172,6 @@ onMounted(load);
             </section>
         </div>
 
-        <LoginUserPanel :user="selectedUser" :shells="shells" :ssh-host="props.sshHost" :ssh-port="sshPort" :sshd-policy="sshdPolicy" :busy="pendingAction !== ''" :pending="pendingAction" :error="error" :notice="notice" :key-result="keyResult" @close="selectedName = ''; keyResult = null; notice = ''" @action="runAction" />
+        <LoginUserPanel :user="selectedUser" :shells="shells" :ssh-host="props.sshHost" :ssh-port="sshPort" :sshd-policy="sshdPolicy" :busy="pendingAction !== ''" :pending="pendingAction" :error="error" :notice="notice" :key-result="keyResult" :installed-keys="installedKeys" @close="selectedName = ''; keyResult = null; notice = ''; installedKeys = []" @action="runAction" />
     </AuthenticatedLayout>
 </template>

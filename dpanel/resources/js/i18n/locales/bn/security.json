@@ -368,7 +368,12 @@
             "rootLoginBarred": "sshd সব root লগইন বাতিল করে (PermitRootLogin no), তাই root-এর কী কাজ করবে না। Security → SSH থেকে এটি বদলান, বা সাধারণ অ্যাকাউন্টের জন্য কী বানান।",
             "rootForcedCommands": "sshd root হিসেবে শুধু forced command চালায় (PermitRootLogin forced-commands-only), তাই এই কী দিয়ে interactive লগইন বাতিল হবে।",
             "keyBlockersTitle": "কী ইনস্টল হয়েছে, কিন্তু SSH এখনও এটি গ্রহণ করবে না",
-            "keyRepairedPaths": "sshd যেন কী-টি গ্রহণ করে, সে জন্য এই পাথগুলোর লেখার অনুমতি শুধু মালিকের জন্য রাখা হয়েছে:"
+            "keyRepairedPaths": "sshd যেন কী-টি গ্রহণ করে, সে জন্য এই পাথগুলোর লেখার অনুমতি শুধু মালিকের জন্য রাখা হয়েছে:",
+            "installedKeys": "Install করা key ({count})",
+            "noInstalledKeys": "এই account-এ কোনো SSH key install করা নেই।",
+            "revoke": "Revoke",
+            "revokeConfirm": "এই key আর login করতে পারবে না। এটা দিয়ে যা চলছে সব বন্ধ হয়ে যাবে। Revoke করবেন?",
+            "noFingerprint": "Fingerprint পাওয়া যায়নি — ssh-keygen এই line পড়তে পারেনি, কিন্তু এটা install করা আছে।"
         }
     },
     "scanProgress": {

@@ -368,7 +368,12 @@
             "rootLoginBarred": "sshd refuses every root login (PermitRootLogin no), so a key for root cannot be used. Change it under Security → SSH, or make the key for a normal account.",
             "rootForcedCommands": "sshd only runs forced commands as root (PermitRootLogin forced-commands-only), so an interactive login with this key will be refused.",
             "keyBlockersTitle": "The key is installed, but SSH will still refuse it",
-            "keyRepairedPaths": "These paths were made owner-writable only, so that sshd accepts the key:"
+            "keyRepairedPaths": "These paths were made owner-writable only, so that sshd accepts the key:",
+            "installedKeys": "Installed keys ({count})",
+            "noInstalledKeys": "No SSH keys are installed for this account.",
+            "revoke": "Revoke",
+            "revokeConfirm": "This key will no longer be able to log in. Anything using it will stop working. Revoke it?",
+            "noFingerprint": "Fingerprint unavailable — ssh-keygen could not read this line, but it is still installed."
         }
     },
     "scanProgress": {

@@ -12,6 +12,7 @@ const props = defineProps({
     error: { type: String, default: '' },
     notice: { type: String, default: '' },
     keyResult: { type: Object, default: null },
+    installedKeys: { type: Array, default: () => [] },
     sshHost: { type: String, default: null },
     sshPort: { type: Number, default: null },
     sshdPolicy: { type: Object, default: () => ({ public_keys: true, permit_root_login: 'prohibit-password' }) },
@@ -89,6 +90,17 @@ const copyLoginCommand = async () => {
     catch { /* The command remains visible for manual copying. */ }
 };
 
+const keyId = (key) => String(key?.fingerprint || key?.public_key || '');
+const revokeKey = (key) => {
+    if (!confirm(t('security.loginUsers.panel.revokeConfirm'))) return;
+    emit('action', {
+        action: 'revoke_ssh_key',
+        user: props.user.name,
+        fingerprint: key.fingerprint || null,
+        public_key: key.public_key || null,
+    });
+};
+
 const act = (action, extra = {}, confirmText = '') => {
     if (confirmText && !confirm(confirmText)) return;
     emit('action', { action, user: props.user.name, ...extra });
@@ -116,6 +128,17 @@ const act = (action, extra = {}, confirmText = '') => {
                         <div><h3 class="font-semibold text-slate-800 dark:text-slate-200">{{ t('security.loginUsers.panel.sshKeyTitle') }}</h3><p class="mt-1 text-xs text-slate-500">{{ t('security.loginUsers.panel.sshKeyHelp', { user: user.name, home: user.home }) }}</p><p class="mt-1 text-xs text-slate-500">{{ t('security.loginUsers.panel.sshKeyRequirements') }}</p></div>
                         <div class="flex gap-2"><input v-model.trim="keyComment" maxlength="120" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-800" :placeholder="t('security.loginUsers.panel.keyComment')" /><button type="button" :disabled="busy || !keyComment || !user.can_login" class="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white disabled:opacity-50" @click="act('generate_ssh_key', { comment: keyComment })"><i :class="pending === 'generate_ssh_key' ? 'bi bi-arrow-repeat inline-block animate-spin' : 'bi bi-key'" class="mr-1"></i>{{ t('security.loginUsers.panel.generateSshKey') }}</button></div>
                         <p v-if="!user.can_login" class="text-xs text-amber-700">{{ t('security.loginUsers.panel.enableShellForKey') }}</p>
+                        <div class="space-y-2">
+                            <p class="text-xs font-semibold text-slate-700 dark:text-slate-300">{{ t('security.loginUsers.panel.installedKeys', { count: installedKeys.length }) }}</p>
+                            <p v-if="!installedKeys.length" class="text-xs text-slate-500">{{ t('security.loginUsers.panel.noInstalledKeys') }}</p>
+                            <article v-for="(key, index) in installedKeys" :key="keyId(key) || index" class="rounded-lg border border-slate-200 p-2 dark:border-slate-700">
+                                <div class="flex items-start justify-between gap-2">
+                                    <p class="min-w-0 flex-1 break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">{{ key.fingerprint || t('security.loginUsers.panel.noFingerprint') }}</p>
+                                    <button type="button" :disabled="busy" class="shrink-0 rounded-lg border border-red-300 px-2 py-1 text-[11px] font-medium text-red-700 disabled:opacity-50 dark:border-red-900 dark:text-red-300" @click="revokeKey(key)"><i :class="pending === 'revoke_ssh_key' ? 'bi bi-arrow-repeat inline-block animate-spin' : 'bi bi-trash3'" class="mr-1"></i>{{ t('security.loginUsers.panel.revoke') }}</button>
+                                </div>
+                                <pre class="mt-1 max-h-16 overflow-auto rounded bg-slate-50 p-1.5 text-[10px] dark:bg-slate-800"><code>{{ key.public_key }}</code></pre>
+                            </article>
+                        </div>
                         <p v-if="sshdRefusal" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"><i class="bi bi-exclamation-triangle-fill mr-1" aria-hidden="true"></i>{{ sshdRefusal }}</p>
                         <div v-if="keyResult" class="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950">
                             <div v-if="keyBlockers.length" class="rounded border border-red-300 bg-red-50 p-2 dark:border-red-900 dark:bg-red-950/60">
