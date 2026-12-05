@@ -265,6 +265,23 @@ class SiteProtectionTest extends TestCase
         $this->assertNull($setting->ddos_cloudflare_only_before);
     }
 
+    public function test_turning_ddos_protection_off_when_it_is_already_off_changes_nothing(): void
+    {
+        $admin = $this->admin();
+        $site = $this->website($admin);
+        WebsiteGuardSetting::create(['website_id' => $site->id, 'cloudflare_only' => true]);
+        $this->reloaded = [];
+
+        $this->as($admin)->put("/dpt{$this->token}/rules/site-protection/{$site->id}/ddos", ['enabled' => false])
+            ->assertSessionHasNoErrors()->assertSessionHas('success');
+
+        $setting = WebsiteGuardSetting::query()->find($site->id);
+        // Cloudflare-only was the customer's own choice, not ours to undo.
+        $this->assertTrue($setting->cloudflare_only);
+        $this->assertFalse($setting->ddos_enabled);
+        $this->assertSame([], $this->reloaded, 'nothing changed, so the gateway is left alone');
+    }
+
     public function test_ddos_protection_is_not_saved_if_cloudflare_proxy_setup_fails(): void
     {
         $admin = $this->admin();

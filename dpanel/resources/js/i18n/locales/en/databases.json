@@ -45,6 +45,7 @@
         "turnOnHint": "Turn pgAdmin on to open it."
     },
     "form": {
+            "file": "File",
         "websiteDomain": "Website Domain",
         "manualDomain": "Domain (Manual Input)",
         "name": "Database Name",
@@ -72,6 +73,8 @@
         "submit": "Update Database"
     },
     "create": {
+                "sqliteLocal": "Created as an empty file in the website's root (database/<name>.sqlite), owned by the site user.",
+            "sqliteHint": "A file in the website's own folder",
         "opensIn": "Opens in {tool}",
         "notInstalled": "Not installed on this server",
         "title": "Create Database",
@@ -87,6 +90,7 @@
         "pgLocal": "Created on this server with UTF8 encoding."
     },
     "list": {
+            "sqliteNoExport": "A SQLite database is one file: download it from the File Manager.",
         "allWebsites": "All websites",
         "allUsers": "All users",
         "exportNotStarted": "Export could not be started.",

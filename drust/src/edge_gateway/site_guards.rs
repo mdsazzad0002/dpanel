@@ -76,14 +76,32 @@ const CLOUDFLARE_RANGES: [&str; 22] = [
     "2a06:98c0::/29", "2c0f:f248::/32",
 ];
 
-const RATE_LIMIT_PER_MINUTE: f64 = 300.0;
-const RATE_LIMIT_BURST: f64 = 50.0;
+// A visitor gets two budgets: a wide one every request spends from, and a
+// tighter one only the requests that cost real work spend from (PHP, app
+// routes, anything that is not a static file). One page view is a request or
+// two of work but dozens of assets, so a single budget would have to be
+// either too wide to stop a flood or too tight to serve ordinary browsing.
+const RATE_LIMIT_PER_MINUTE: f64 = 1_200.0;
+const RATE_LIMIT_BURST: f64 = 300.0;
+const DYNAMIC_RATE_LIMIT_PER_MINUTE: f64 = 300.0;
+const DYNAMIC_RATE_LIMIT_BURST: f64 = 60.0;
 const RATE_LIMIT_MAX_KEYS: usize = 65_536;
+/// The share of the table the longest-unseen visitors give up when it fills.
+const RATE_LIMIT_EVICT_FRACTION: usize = 8;
 const RATE_LIMIT_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 const RATE_LIMIT_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Files the gateway answers from disk, which one page pulls dozens of at a
+/// time. They spend from the wide budget only, never the tight one.
+const STATIC_EXTENSIONS: &[&str] = &[
+    ".css", ".js", ".mjs", ".map", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".jpg", ".jpeg",
+    ".png", ".gif", ".webp", ".avif", ".svg", ".bmp", ".ico", ".mp4", ".webm", ".mp3", ".ogg",
+    ".txt",
+];
+
 struct RateLimitBucket {
     tokens: f64,
+    dynamic_tokens: f64,
     updated_at: Instant,
     last_seen_at: Instant,
 }
@@ -151,7 +169,14 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
-fn rate_limit_allows(site_id: &str, ip: IpAddr, now: Instant) -> bool {
+/// Whether this request spends from the tight budget as well as the wide one.
+fn costs_real_work(path: &str) -> bool {
+    !STATIC_EXTENSIONS
+        .iter()
+        .any(|extension| path.ends_with(extension))
+}
+
+fn rate_limit_allows(site_id: &str, ip: IpAddr, dynamic: bool, now: Instant) -> bool {
     let state = RATE_LIMIT_STATE.get_or_init(|| Mutex::new(RateLimitState::default()));
     let mut state = state
         .lock()
@@ -170,12 +195,13 @@ fn rate_limit_allows(site_id: &str, ip: IpAddr, now: Instant) -> bool {
     let key = (site_id.to_string(), ip);
     if !state.buckets.contains_key(&key) {
         if state.buckets.len() >= RATE_LIMIT_MAX_KEYS {
-            return false;
+            evict_longest_unseen(&mut state);
         }
         state.buckets.insert(
             key.clone(),
             RateLimitBucket {
                 tokens: RATE_LIMIT_BURST,
+                dynamic_tokens: DYNAMIC_RATE_LIMIT_BURST,
                 updated_at: now,
                 last_seen_at: now,
             },
@@ -183,18 +209,45 @@ fn rate_limit_allows(site_id: &str, ip: IpAddr, now: Instant) -> bool {
     }
 
     let Some(bucket) = state.buckets.get_mut(&key) else {
-        return false;
+        return true;
     };
     let elapsed = now.duration_since(bucket.updated_at).as_secs_f64();
     bucket.tokens = (bucket.tokens + elapsed * RATE_LIMIT_PER_MINUTE / 60.0).min(RATE_LIMIT_BURST);
+    bucket.dynamic_tokens = (bucket.dynamic_tokens
+        + elapsed * DYNAMIC_RATE_LIMIT_PER_MINUTE / 60.0)
+        .min(DYNAMIC_RATE_LIMIT_BURST);
     bucket.updated_at = now;
     bucket.last_seen_at = now;
-    if bucket.tokens < 1.0 {
+    if bucket.tokens < 1.0 || (dynamic && bucket.dynamic_tokens < 1.0) {
         return false;
     }
 
     bucket.tokens -= 1.0;
+    if dynamic {
+        bucket.dynamic_tokens -= 1.0;
+    }
     true
+}
+
+/// Make room by dropping the visitors seen longest ago. A flood of fresh
+/// addresses must never become a refusal for everybody else, on this site or
+/// any other sharing the table: an evicted visitor simply starts again, which
+/// errs towards serving the site rather than closing it.
+fn evict_longest_unseen(state: &mut RateLimitState) {
+    let target = RATE_LIMIT_MAX_KEYS - RATE_LIMIT_MAX_KEYS / RATE_LIMIT_EVICT_FRACTION;
+    let drop_count = state.buckets.len().saturating_sub(target);
+    if drop_count == 0 {
+        return;
+    }
+    let mut seen: Vec<(Instant, (String, IpAddr))> = state
+        .buckets
+        .iter()
+        .map(|(key, bucket)| (bucket.last_seen_at, key.clone()))
+        .collect();
+    seen.sort_unstable_by_key(|(at, _)| *at);
+    for (_, key) in seen.into_iter().take(drop_count) {
+        state.buckets.remove(&key);
+    }
 }
 
 pub fn from_cloudflare(ip: IpAddr) -> bool {
@@ -250,6 +303,7 @@ pub fn check(site: &super::SiteConfig, request: &Request<Body>) -> Option<Respon
             rate_limit_allows(
                 guards.ddos_rate_limit_key.as_deref().unwrap_or(site.id.as_str()),
                 ip,
+                costs_real_work(&path),
                 Instant::now(),
             )
         })
@@ -599,13 +653,48 @@ mod tests {
         });
         protected.id = "rate-limit-test-site".into();
         let visitor = from("203.0.113.201", "/");
-        for _ in 0..RATE_LIMIT_BURST as usize {
+        for _ in 0..DYNAMIC_RATE_LIMIT_BURST as usize {
             assert!(check(&protected, &visitor).is_none());
         }
         assert_eq!(check(&protected, &visitor).unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
 
         assert!(check(&site(SiteGuards::default()), &visitor).is_none());
         assert!(check(&protected, &request("/.well-known/acme-challenge/token", None)).is_none());
+    }
+
+    #[test]
+    fn a_page_full_of_assets_is_served_while_the_work_the_page_costs_is_limited() {
+        let mut protected = site(SiteGuards {
+            ddos_protection: true,
+            ..Default::default()
+        });
+        protected.id = "rate-limit-asset-site".into();
+        let mut visitor = from("203.0.113.203", "/");
+        // The tight budget is spent, so the page itself is refused.
+        for _ in 0..DYNAMIC_RATE_LIMIT_BURST as usize {
+            assert!(check(&protected, &visitor).is_none());
+        }
+        assert_eq!(check(&protected, &visitor).unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
+        // Its stylesheets, scripts and images keep being served from the wide one.
+        for path in ["/app.css", "/app.js", "/img/logo.png", "/font.woff2"] {
+            visitor = from("203.0.113.203", path);
+            assert!(check(&protected, &visitor).is_none(), "{path} was refused");
+        }
+        assert!(costs_real_work("/index.php") && costs_real_work("/api/orders"));
+        assert!(!costs_real_work("/app.css") && !costs_real_work("/logo.png"));
+    }
+
+    #[test]
+    fn a_full_rate_limit_table_drops_old_visitors_instead_of_refusing_new_ones() {
+        let now = Instant::now();
+        for index in 0..RATE_LIMIT_MAX_KEYS {
+            let ip = IpAddr::V4(std::net::Ipv4Addr::from(index as u32));
+            assert!(rate_limit_allows("eviction-test-site", ip, true, now));
+        }
+        // The table is full; a visitor it has never seen must still be served.
+        assert!(rate_limit_allows("eviction-test-site", "198.51.100.77".parse().unwrap(), true, now));
+        let state = RATE_LIMIT_STATE.get().unwrap().lock().unwrap();
+        assert!(state.buckets.len() <= RATE_LIMIT_MAX_KEYS);
     }
 
     #[test]

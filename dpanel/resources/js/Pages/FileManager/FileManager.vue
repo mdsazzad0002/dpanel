@@ -23,6 +23,7 @@ const props = defineProps({
     rootInspection: { type: Object, default: () => ({}) },
     databaseConnection: { type: Object, default: () => ({ available: false }) },
     connectedDatabase: { type: String, default: null },
+    connectedDatabaseId: { type: String, default: null },
 });
 </script>
 

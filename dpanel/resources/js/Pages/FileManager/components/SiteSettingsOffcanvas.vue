@@ -12,6 +12,7 @@ const props = defineProps({
     rootInspection: { type: Object, default: () => ({}) },
     databaseConnection: { type: Object, default: () => ({ available: false }) },
     connectedDatabase: { type: String, default: null },
+    connectedDatabaseId: { type: String, default: null },
 });
 
 const emit = defineEmits(['close']);
@@ -26,6 +27,7 @@ const emit = defineEmits(['close']);
             :root-inspection="props.rootInspection"
             :database-connection="props.databaseConnection"
             :connected-database="props.connectedDatabase"
+            :connected-database-id="props.connectedDatabaseId"
         />
 
         <div class="mt-5 border-t border-slate-200 pt-5 dark:border-slate-800">

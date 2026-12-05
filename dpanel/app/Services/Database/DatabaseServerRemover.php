@@ -3,6 +3,8 @@
 namespace App\Services\Database;
 
 use App\Models\DatabaseRequest;
+use App\Models\Website;
+use App\Services\Filemanager\FilemanagerService;
 use App\Services\MongoAdminClient;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -15,7 +17,10 @@ use RuntimeException;
  */
 class DatabaseServerRemover
 {
-    public function __construct(private readonly MongoAdminClient $mongo) {}
+    public function __construct(
+        private readonly MongoAdminClient $mongo,
+        private readonly FilemanagerService $filemanager,
+    ) {}
 
     /** @return string what was dropped */
     public function drop(DatabaseRequest $database): string
@@ -30,6 +35,10 @@ class DatabaseServerRemover
             ->where('engine', $database->engine)
             ->whereKeyNot($database->id)
             ->exists();
+
+        if ($database->isSqlite()) {
+            return $this->dropSqliteFile($database);
+        }
 
         return $database->isMongodb()
             ? $this->dropMongo($name, $user, ! $userShared)
@@ -59,6 +68,27 @@ class DatabaseServerRemover
                 'collation' => (string) (($database['collation'] ?? '') ?: 'utf8mb4_unicode_ci'),
             ]);
         }
+    }
+
+    /** A file-backed database is dropped by deleting its .sqlite file. */
+    private function dropSqliteFile(DatabaseRequest $database): string
+    {
+        $path = $database->sqliteFilePath();
+        if ($path === '') {
+            throw new RuntimeException('The SQLite record has no file path.');
+        }
+        $owner = (string) Website::query()
+            ->whereRaw('LOWER(domain) = ?', [strtolower((string) $database->domain)])
+            ->value('site_owner');
+        if ($owner === '') {
+            throw new RuntimeException('The website has no system owner, so its SQLite file could not be deleted.');
+        }
+        if (! $this->filemanager->fileExists($path)) {
+            return "SQLite file was already gone: {$path}";
+        }
+        $this->filemanager->deletePath($owner, $path);
+
+        return "SQLite file deleted: {$path}";
     }
 
     private function dropSql(DatabaseRequest $database, bool $withUser): string

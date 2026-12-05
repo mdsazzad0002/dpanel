@@ -45,7 +45,8 @@ const { panelRoute, requestJson } = usePanelApi();
 // The connected database's auto-login, like DB Login on the Databases page:
 // phpMyAdmin for MariaDB, pgAdmin for PostgreSQL, signed in as its own user.
 const connectedDatabase = computed(() => {
-    const list = props.databaseConnection?.databases || [];
+    // SQLite has no admin tool to sign into: it is opened as a file.
+    const list = (props.databaseConnection?.databases || []).filter((db) => db.engine !== 'sqlite' && db.engine !== 'mongodb');
     return list.find((db) => db.database_name === props.databaseConnection?.database_name) || list[0] || null;
 });
 const databaseLoginUrl = computed(() => {

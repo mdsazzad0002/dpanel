@@ -78,6 +78,11 @@ class TranslationKeysTest extends TestCase
             }
             preg_match_all("/\\bt\\('([a-zA-Z0-9_.]+)'/", (string) file_get_contents($file->getPathname()), $matches);
             foreach ($matches[1] as $key) {
+                // A key built at runtime, as in t('a.b.' + name, name), is a
+                // prefix and not a key; its fallback is the second argument.
+                if (str_ends_with($key, '.')) {
+                    continue;
+                }
                 if (str_contains($key, '.') && ! isset($known[$key])) {
                     $missing[] = $file->getFilename().': '.$key;
                 }

@@ -107,17 +107,27 @@ const confirmDelete = (dropFromServer) => {
 
 const isPostgresql = (item) => item.engine === 'postgresql';
 const isMongodb = (item) => item.engine === 'mongodb';
+const isSqlite = (item) => item.engine === 'sqlite';
 
 const engines = {
     mariadb: { label: 'MariaDB', tool: 'phpMyAdmin', badge: 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300' },
     postgresql: { label: 'PostgreSQL', tool: 'pgAdmin', badge: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300' },
     mongodb: { label: 'MongoDB', tool: 'Mongo Admin', badge: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' },
+    sqlite: { label: 'SQLite', tool: 'File Manager', badge: 'bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300' },
 };
 const engineOf = (item) => engines[item.engine] || engines.mariadb;
 
 // phpMyAdmin for MariaDB, pgAdmin for PostgreSQL, Mongo Admin for MongoDB;
 // each signs in automatically as that database's own user.
 const databaseLoginUrl = (item) => {
+    // A SQLite database is a file: it opens in the file manager's SQLite
+    // browser, inside the website it belongs to.
+    if (isSqlite(item)) {
+        if (!item.website_id || !item.sqlite_path) return '';
+        const relative = item.sqlite_path.split('/').slice(-2).join('/');
+
+        return panelRoute('websites.filemanager', { id: item.website_id, path: relative.split('/')[0], file_path: relative });
+    }
     if (isPostgresql(item)) return panelRoute('databases.pgadmin.autologin', { id: item.id });
     if (isMongodb(item)) return panelRoute('databases.mongodb.admin', { scope: item.id });
     return panelRoute('databases.phpmyadmin.autologin', { id: item.id });
@@ -139,7 +149,8 @@ const openRootMongoAdmin = () => {
 // row, and each file downloads the moment its own dump is ready, without
 // waiting for the others to be zipped together.
 const selectedIds = ref([]);
-const exportableRows = computed(() => props.databaseRequests.filter((item) => item.status === 'active'));
+const exportableRows = computed(() => props.databaseRequests.filter((item) => item.status === 'active' && !isSqlite(item)));
+const isExportable = (item) => item.status === 'active' && !isSqlite(item);
 const allSelected = computed(() => exportableRows.value.length > 0 && exportableRows.value.every((item) => selectedIds.value.includes(item.id)));
 const toggleSelect = (id) => {
     selectedIds.value = selectedIds.value.includes(id)
@@ -439,8 +450,8 @@ onUnmounted(() => window.clearInterval(pollTimer));
                                     type="checkbox"
                                     class="rounded border-slate-300 dark:border-slate-600"
                                     :checked="selectedIds.includes(item.id)"
-                                    :disabled="item.status !== 'active'"
-                                    :title="item.status !== 'active' ? t('databases.list.onlyActive') : ''"
+                                    :disabled="!isExportable(item)"
+                                    :title="isExportable(item) ? '' : (isSqlite(item) ? t('databases.list.sqliteNoExport') : t('databases.list.onlyActive'))"
                                     :aria-label="t('databases.list.selectOne', { name: item.database_name })"
                                     @change="toggleSelect(item.id)"
                                 >
@@ -470,7 +481,10 @@ onUnmounted(() => window.clearInterval(pollTimer));
                                 </span>
                             </td>
                             <td class="px-4 py-3 font-medium">{{ item.database_name }}</td>
-                            <td class="px-4 py-3">{{ item.database_user }}</td>
+                            <td class="px-4 py-3">
+                                <span v-if="isSqlite(item)" class="font-mono text-xs text-slate-500 dark:text-slate-400" :title="item.sqlite_path">{{ item.sqlite_path }}</span>
+                                <span v-else>{{ item.database_user }}</span>
+                            </td>
                             <td class="px-4 py-3">
                                 <span class="rounded-full bg-amber-100 px-2 py-1 text-xs text-amber-700">
                                     {{ item.status }}
@@ -480,10 +494,11 @@ onUnmounted(() => window.clearInterval(pollTimer));
                             <td class="px-4 py-3">
                                 <div class="flex flex-col gap-2">
                                     <div class="flex items-center gap-2">
-                                    <Link :href="panelRoute('databases.edit', { id: item.id })" class="rounded-md border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">
+                                    <Link v-if="!isSqlite(item)" :href="panelRoute('databases.edit', { id: item.id })" class="rounded-md border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">
                                         {{ t('databases.list.edit') }}
                                     </Link>
                                     <a
+                                        v-if="databaseLoginUrl(item)"
                                         :href="databaseLoginUrl(item)"
                                         target="_blank"
                                         rel="noopener"
@@ -494,9 +509,9 @@ onUnmounted(() => window.clearInterval(pollTimer));
                                     </a>
                                     <button
                                         type="button"
-                                        :disabled="item.status !== 'active' || Boolean(exportFor(item.id))"
+                                        :disabled="!isExportable(item) || Boolean(exportFor(item.id))"
                                         class="inline-flex items-center gap-1 rounded-md border border-emerald-300 px-2 py-1 text-xs text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-900/20"
-                                        :title="item.status === 'active' ? t('databases.list.exportOne', { name: item.database_name }) : t('databases.list.onlyActive')"
+                                        :title="isExportable(item) ? t('databases.list.exportOne', { name: item.database_name }) : (isSqlite(item) ? t('databases.list.sqliteNoExport') : t('databases.list.onlyActive'))"
                                         @click="startExport(item)"
                                     >
                                         <i :class="['bi', exportFor(item.id) ? 'bi-arrow-repeat inline-block animate-spin' : 'bi-download']"></i>

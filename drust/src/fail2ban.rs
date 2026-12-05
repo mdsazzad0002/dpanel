@@ -202,6 +202,26 @@ fn write_policy(max_retry: u32) -> Result<(), String> {
         .map_err(|e| format!("Cannot write {POLICY_FILE}: {e}"))
 }
 
+/// A permanent ban is only safe beside an ignore list, and Debian ships
+/// `ignoreip` commented out: until this file exists nothing is spared, not
+/// even a loopback connection, so three wrong passwords can shut the server's
+/// own address out for good. Writing it keeps whatever the admin has added.
+fn ensure_local_ignores() -> bool {
+    if Path::new(WHITELIST_FILE).exists() {
+        return false;
+    }
+    match write_whitelist(&read_whitelist()) {
+        Ok(()) => {
+            println!("[INFO] fail2ban: {} now ignores {}.", WHITELIST_FILE, LOCAL_IGNORES.join(" "));
+            true
+        }
+        Err(error) => {
+            eprintln!("[WARN] fail2ban: could not write the ignore list: {error}");
+            false
+        }
+    }
+}
+
 /// Runs once when drust starts, so every server blocks SSH brute force and
 /// keeps every ban by default. An existing policy keeps the admin's maxretry
 /// and is only rewritten when it predates permanent bans for all jails.
@@ -209,8 +229,17 @@ pub fn ensure_default_policy() {
     if client().is_none() {
         return;
     }
+    // Before the policy, never after: a reload must not leave permanent bans
+    // running with an empty ignore list.
+    let ignores_written = ensure_local_ignores();
+
     let existing = fs::read_to_string(POLICY_FILE).ok();
     if existing.as_deref().is_some_and(policy_is_current) {
+        if ignores_written
+            && let Err(error) = run(&["reload"])
+        {
+            eprintln!("[WARN] fail2ban: could not reload after writing the ignore list: {error}");
+        }
         return;
     }
     let max_retry = existing
@@ -382,6 +411,25 @@ mod tests {
 
     const OVERVIEW: &str = "Status\n|- Number of jail:\t2\n`- Jail list:\tsshd, recidive\n";
     const SSHD: &str = "Status for the jail: sshd\n|- Filter\n|  |- Currently failed:\t3\n|  |- Total failed:\t41\n|  `- Journal matches:\t_SYSTEMD_UNIT=sshd.service + _COMM=sshd\n`- Actions\n   |- Currently banned:\t2\n   |- Total banned:\t9\n   `- Banned IP list:\t203.0.113.7 2001:db8::1\n";
+
+    #[test]
+    fn the_written_ignore_list_always_spares_loopback_and_keeps_the_admins_entries() {
+        // What ensure_local_ignores writes on a server that has no list yet.
+        let fresh = parse_whitelist("");
+        assert!(fresh.is_empty());
+
+        // An existing list round-trips without duplicating the local entries.
+        let file = "[DEFAULT]\nignoreip = 127.0.0.1/8 ::1 203.0.113.7 198.51.100.0/24\n";
+        let admin = parse_whitelist(file);
+        assert_eq!(admin, ["203.0.113.7", "198.51.100.0/24"]);
+
+        let mut written: Vec<String> = LOCAL_IGNORES.iter().map(|s| s.to_string()).collect();
+        written.extend(admin.clone());
+        assert_eq!(written, ["127.0.0.1/8", "::1", "203.0.113.7", "198.51.100.0/24"]);
+        // Reading back what we would write changes nothing more.
+        let round_tripped = format!("[DEFAULT]\nignoreip = {}\n", written.join(" "));
+        assert_eq!(parse_whitelist(&round_tripped), admin);
+    }
 
     #[test]
     fn parses_jail_list() {

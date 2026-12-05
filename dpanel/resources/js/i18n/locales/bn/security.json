@@ -363,7 +363,12 @@
             "sessionsInfo": "{open}টি খোলা · {keys}টি SSH key",
             "endConfirm": "{name}-এর সব login session শেষ করবেন?",
             "ending": "শেষ করা হচ্ছে…",
-            "endSessions": "Session শেষ করুন"
+            "endSessions": "Session শেষ করুন",
+            "pubkeyOff": "sshd-তে public key authentication বন্ধ, তাই এখানে বানানো কোনো কী দিয়েই লগইন হবে না। আগে Security → SSH-এ PubkeyAuthentication চালু করুন।",
+            "rootLoginBarred": "sshd সব root লগইন বাতিল করে (PermitRootLogin no), তাই root-এর কী কাজ করবে না। Security → SSH থেকে এটি বদলান, বা সাধারণ অ্যাকাউন্টের জন্য কী বানান।",
+            "rootForcedCommands": "sshd root হিসেবে শুধু forced command চালায় (PermitRootLogin forced-commands-only), তাই এই কী দিয়ে interactive লগইন বাতিল হবে।",
+            "keyBlockersTitle": "কী ইনস্টল হয়েছে, কিন্তু SSH এখনও এটি গ্রহণ করবে না",
+            "keyRepairedPaths": "sshd যেন কী-টি গ্রহণ করে, সে জন্য এই পাথগুলোর লেখার অনুমতি শুধু মালিকের জন্য রাখা হয়েছে:"
         }
     },
     "scanProgress": {

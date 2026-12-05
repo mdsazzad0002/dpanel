@@ -301,6 +301,9 @@ class WebsiteController extends Controller
         // rootInspection and connectedDatabase share one inspection so the
         // Rust inspect call runs once per deferred 'diagnostics' request.
         $inspection = null;
+        // Shared by the connectedDatabase/connectedDatabaseId pair, so the
+        // project's config file is read once per deferred request.
+        $connectedName = false;
 
         $isAdmin = (bool) request()->user()?->hasRole('admin');
 
@@ -329,10 +332,16 @@ class WebsiteController extends Controller
             'rootInspection' => Inertia::defer(function () use ($website, &$inspection) {
                 return $inspection ??= $this->inspectWebsiteApplication($website);
             }, 'diagnostics'),
-            'connectedDatabase' => Inertia::defer(function () use ($website, &$inspection) {
+            'connectedDatabase' => Inertia::defer(function () use ($website, &$inspection, &$connectedName) {
                 $inspection ??= $this->inspectWebsiteApplication($website);
 
-                return $this->detectConnectedDatabaseName($website, $inspection);
+                return $connectedName = $connectedName !== false ? $connectedName : $this->detectConnectedDatabaseName($website, $inspection);
+            }, 'diagnostics'),
+            'connectedDatabaseId' => Inertia::defer(function () use ($website, &$inspection, &$connectedName) {
+                $inspection ??= $this->inspectWebsiteApplication($website);
+                $connectedName = $connectedName !== false ? $connectedName : $this->detectConnectedDatabaseName($website, $inspection);
+
+                return $this->connectedDatabaseId($website, request()->user(), $connectedName);
             }, 'diagnostics'),
             'sslStatus' => Inertia::defer(function () use ($website, &$sslStatus) {
                 return $sslStatus = $this->inspectWebsiteSslStatus($website);
@@ -1073,6 +1082,16 @@ class WebsiteController extends Controller
         if ($isPostgresql && $framework === 'wordpress') {
             return response()->json(['success' => false, 'message' => 'WordPress only runs on MySQL/MariaDB. Connect a MariaDB database instead.'], 422);
         }
+        if ($database->isMongodb()) {
+            return response()->json(['success' => false, 'message' => 'A MongoDB database cannot be written into a PHP framework\'s SQL configuration.'], 422);
+        }
+        $isSqlite = $database->isSqlite();
+        if ($isSqlite && $framework === 'wordpress') {
+            return response()->json(['success' => false, 'message' => 'WordPress only runs on MySQL/MariaDB. Connect a MariaDB database instead.'], 422);
+        }
+        if ($isSqlite && $database->sqliteFilePath() === '') {
+            return response()->json(['success' => false, 'message' => 'The SQLite record has no file path.'], 422);
+        }
 
         $client = Http::acceptJson()->asJson()->timeout((int) config('dpanel.execution_api_timeout', 60));
         $apiToken = trim((string) config('dpanel.execution_api_token', ''));
@@ -1083,12 +1102,16 @@ class WebsiteController extends Controller
             'site_owner' => (string) ($website['site_owner'] ?? ''),
             'framework' => $framework,
             'config_path' => $configPath,
-            'database_name' => (string) $database->database_name,
+            // A SQLite "name" is the path of its file, which is what the
+            // framework's DB_DATABASE has to hold.
+            'database_name' => $isSqlite ? $database->sqliteFilePath() : (string) $database->database_name,
             'database_user' => (string) $database->database_user,
             'database_password' => (string) $database->database_password,
-            'database_host' => (string) ($database->database_host ?: '127.0.0.1'),
+            'database_host' => $isSqlite ? '' : (string) ($database->database_host ?: '127.0.0.1'),
             // drust writes the matching driver (pgsql / Postgre / postgre or the MySQL ones).
-            'engine' => $isPostgresql ? DatabaseRequest::ENGINE_POSTGRESQL : DatabaseRequest::ENGINE_MARIADB,
+            'engine' => $isSqlite
+                ? DatabaseRequest::ENGINE_SQLITE
+                : ($isPostgresql ? DatabaseRequest::ENGINE_POSTGRESQL : DatabaseRequest::ENGINE_MARIADB),
             'database_port' => $isPostgresql ? (int) config('postgresql.port', 5432) : 3306,
         ]);
         $json = $response->json();
@@ -1108,8 +1131,8 @@ class WebsiteController extends Controller
         return response()->json(['success' => true, 'message' => sprintf(
             '%s database connected successfully (%s: %s).',
             $frameworkLabel,
-            $isPostgresql ? 'PostgreSQL' : 'MariaDB',
-            $database->database_name,
+            $isSqlite ? 'SQLite' : ($isPostgresql ? 'PostgreSQL' : 'MariaDB'),
+            $isSqlite ? $database->sqliteFilePath() : $database->database_name,
         )]);
     }
 
@@ -1167,6 +1190,40 @@ class WebsiteController extends Controller
         };
 
         return preg_match($pattern, $content, $match) && $match[1] !== '' ? $match[1] : null;
+    }
+
+    /**
+     * The id of the one database record a project's config points at, so the
+     * panel marks exactly one row connected even when two records share a
+     * name (for instance the same name on MariaDB and on PostgreSQL).
+     */
+    private function connectedDatabaseId(array $website, ?\App\Models\User $user, ?string $connectedName): ?string
+    {
+        if ($connectedName === null || trim($connectedName) === '') {
+            return null;
+        }
+        // A SQLite project stores a file path; match it by the file itself.
+        $isPath = str_contains($connectedName, '/');
+        $fileName = $isPath ? basename($connectedName) : $connectedName;
+
+        $candidates = DatabaseRequest::query()
+            ->visibleTo($user)
+            ->whereRaw('LOWER(domain) = ?', [strtolower((string) ($website['domain'] ?? ''))])
+            ->where('status', 'active')
+            ->latest()
+            ->get();
+
+        $match = $candidates->first(function (DatabaseRequest $database) use ($connectedName, $fileName, $isPath): bool {
+            if ($database->isSqlite()) {
+                $path = $database->sqliteFilePath();
+
+                return $path !== '' && ($path === $connectedName || basename($path) === $fileName);
+            }
+
+            return ! $isPath && (string) $database->database_name === $connectedName;
+        });
+
+        return $match?->id;
     }
 
     public function installProjectDependencies(Request $request, string $token, string $id): JsonResponse
@@ -1441,7 +1498,12 @@ class WebsiteController extends Controller
                 'id' => $database->id,
                 'database_name' => $database->database_name,
                 'database_user' => $database->database_user,
-                'engine' => $database->isPostgresql() ? DatabaseRequest::ENGINE_POSTGRESQL : DatabaseRequest::ENGINE_MARIADB,
+                'engine' => in_array((string) $database->engine, [
+                    DatabaseRequest::ENGINE_POSTGRESQL,
+                    DatabaseRequest::ENGINE_MONGODB,
+                    DatabaseRequest::ENGINE_SQLITE,
+                ], true) ? (string) $database->engine : DatabaseRequest::ENGINE_MARIADB,
+                'sqlite_path' => $database->sqliteFilePath(),
             ])->values()->all(),
         ];
     }
@@ -1491,6 +1553,7 @@ class WebsiteController extends Controller
         // connectedDatabase share one inspection, deferred so opening the file
         // manager never waits on it.
         $inspection = null;
+        $connectedName = false;
 
         return Inertia::render('FileManager/FileManager', [
             'website' => [
@@ -1517,10 +1580,16 @@ class WebsiteController extends Controller
             'rootInspection' => Inertia::defer(function () use ($website, &$inspection) {
                 return $inspection ??= $this->inspectWebsiteApplication($website);
             }, 'diagnostics'),
-            'connectedDatabase' => Inertia::defer(function () use ($website, &$inspection) {
+            'connectedDatabase' => Inertia::defer(function () use ($website, &$inspection, &$connectedName) {
                 $inspection ??= $this->inspectWebsiteApplication($website);
 
-                return $this->detectConnectedDatabaseName($website, $inspection);
+                return $connectedName = $connectedName !== false ? $connectedName : $this->detectConnectedDatabaseName($website, $inspection);
+            }, 'diagnostics'),
+            'connectedDatabaseId' => Inertia::defer(function () use ($website, &$inspection, &$connectedName) {
+                $inspection ??= $this->inspectWebsiteApplication($website);
+                $connectedName = $connectedName !== false ? $connectedName : $this->detectConnectedDatabaseName($website, $inspection);
+
+                return $this->connectedDatabaseId($website, request()->user(), $connectedName);
             }, 'diagnostics'),
             'databaseConnection' => $this->websiteDatabaseConnection($website, $request->user()),
         ]);

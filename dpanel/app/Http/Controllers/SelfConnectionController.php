@@ -29,6 +29,7 @@ class SelfConnectionController extends Controller
         return Inertia::render('Settings/SelfConnection', [
             'current' => [
                 'database' => [
+                    'driver' => (string) config("database.connections.{$dbConnection}.driver"),
                     'host' => (string) config("database.connections.{$dbConnection}.host"),
                     'port' => (int) config("database.connections.{$dbConnection}.port"),
                     'database' => (string) config("database.connections.{$dbConnection}.database"),
@@ -107,15 +108,23 @@ class SelfConnectionController extends Controller
             ], 422);
         }
 
-        $envPatch = [
-            'DB_HOST' => $data['host'],
-            'DB_PORT' => (string) $data['port'],
-            'DB_DATABASE' => $data['database'],
-            'DB_USERNAME' => $data['username'],
-            'DB_PASSWORD' => (string) ($data['password'] ?? ''),
-            'DB_CHARSET' => $data['charset'],
-            'DB_COLLATION' => $data['collation'],
-        ];
+        if (($data['driver'] ?? '') === 'sqlite') {
+            $envPatch = [
+                'DB_CONNECTION' => 'sqlite',
+                'DB_DATABASE' => $data['database'],
+            ];
+        } else {
+            $envPatch = [
+                'DB_CONNECTION' => (string) $data['driver'],
+                'DB_HOST' => $data['host'],
+                'DB_PORT' => (string) $data['port'],
+                'DB_DATABASE' => $data['database'],
+                'DB_USERNAME' => $data['username'],
+                'DB_PASSWORD' => (string) ($data['password'] ?? ''),
+                'DB_CHARSET' => $data['charset'],
+                'DB_COLLATION' => $data['collation'],
+            ];
+        }
 
         if (! empty($data['ssl_ca_path'])) {
             $envPatch['MYSQL_ATTR_SSL_CA'] = $data['ssl_ca_path'];
@@ -186,6 +195,24 @@ class SelfConnectionController extends Controller
      */
     private function validateDatabase(Request $request): array
     {
+        if ((string) $request->input('driver') === 'sqlite') {
+            $validated = $request->validate([
+                // The whole connection is one file on this server.
+                'database' => ['required', 'string', 'max:255', 'regex:/^\//'],
+                'driver' => ['required', 'in:sqlite'],
+            ]);
+
+            return $validated + [
+                'host' => '',
+                'port' => 0,
+                'username' => '',
+                'password' => '',
+                'charset' => 'utf8',
+                'collation' => '',
+                'ssl_ca_path' => null,
+            ];
+        }
+
         return $request->validate([
             'host' => ['required', 'string', 'max:255'],
             'port' => ['required', 'integer', 'between:1,65535'],
@@ -226,6 +253,10 @@ class SelfConnectionController extends Controller
      */
     private function testConnectionInternal(string $target, array $data): array
     {
+        if ($target === 'database' && ($data['driver'] ?? '') === 'sqlite') {
+            return $this->testSqliteFile((string) $data['database']);
+        }
+
         if ($target === 'database') {
             if (! empty($data['ssl_ca_path']) && ! is_readable($data['ssl_ca_path'])) {
                 return ['success' => false, 'error' => 'SSL CA file is not readable on this server.'];
@@ -281,6 +312,42 @@ class SelfConnectionController extends Controller
                 // ignore
             }
             Config::set('database.redis.test_remote', null);
+        }
+    }
+
+    /**
+     * A SQLite "connection" is one file: it has to exist, be writable by the
+     * panel's own user, and open as a database.
+     *
+     * @return array{success: bool, error?: string, schema_ready?: bool}
+     */
+    private function testSqliteFile(string $path): array
+    {
+        if (! is_file($path)) {
+            return ['success' => false, 'error' => 'No file exists at '.$path.'.'];
+        }
+        if (! is_readable($path) || ! is_writable($path)) {
+            return ['success' => false, 'error' => 'The file is not readable and writable by the panel\'s user ('.(function_exists('posix_getpwuid') ? (string) (posix_getpwuid(posix_geteuid())['name'] ?? '') : '').').'];
+        }
+
+        Config::set('database.connections.test_remote', [
+            'driver' => 'sqlite',
+            'database' => $path,
+            'prefix' => '',
+            'foreign_key_constraints' => true,
+        ]);
+
+        try {
+            DB::connection('test_remote')->getPdo();
+            $schemaReady = Schema::connection('test_remote')->hasTable('sessions')
+                && Schema::connection('test_remote')->hasTable('migrations');
+
+            return ['success' => true, 'schema_ready' => $schemaReady];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $this->sanitizeError($e->getMessage())];
+        } finally {
+            DB::purge('test_remote');
+            Config::set('database.connections.test_remote', null);
         }
     }
 

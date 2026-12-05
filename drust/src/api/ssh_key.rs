@@ -49,30 +49,58 @@ fn read_status(owner_name: &str) -> Result<serde_json::Value, String> {
     validate_owner(owner_name)?;
     let accounts = crate::platform::accounts();
     let exists = accounts.exists(owner_name).map_err(|error| error.to_string())?;
+    let policy = crate::ssh_login::SshdPolicy::read();
     if !exists {
-        return Ok(serde_json::json!({"user": owner_name, "exists": false, "shell": null, "can_login": false, "keys": []}));
+        return Ok(serde_json::json!({"user": owner_name, "exists": false, "shell": null, "can_login": false, "keys": [], "ssh_port": policy.port, "blockers": []}));
     }
     let home = crate::platform::paths().site_home(owner_name);
     let keys_path = home.join(".ssh").join("authorized_keys");
-    let mut keys = Vec::new();
-    if let Ok(contents) = fs::read_to_string(&keys_path) {
-        for line in contents.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
-            let suffix = app::random_hex(8).unwrap_or_default();
-            let temp_dir = crate::platform::paths().temp_dir().join(format!("dpanel-ssh-fingerprint-{suffix}"));
-            if fs::create_dir(&temp_dir).is_err() { continue; }
-            let temp_file = temp_dir.join("key.pub");
-            if fs::write(&temp_file, line).is_ok() {
-                if let Ok(output) = Command::new(ssh_keygen()).args(["-lf"]).arg(&temp_file).output() {
-                    if output.status.success() {
-                        keys.push(serde_json::json!({"public_key": line, "fingerprint": String::from_utf8_lossy(&output.stdout).trim()}));
-                    }
-                }
-            }
-            let _ = fs::remove_dir_all(temp_dir);
-        }
-    }
+    let contents = fs::read_to_string(&keys_path).unwrap_or_default();
+    let lines: Vec<&str> = contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    // One scratch directory for the whole file, not one per key. A line
+    // ssh-keygen will not read is still listed, with no fingerprint, because
+    // a key that can log in must never be invisible on the page.
+    let scratch = tempfile::Builder::new()
+        .prefix("dpanel-ssh-fingerprint-")
+        .tempdir_in(crate::platform::paths().temp_dir())
+        .ok();
+    let keys: Vec<serde_json::Value> = lines
+        .iter()
+        .map(|line| {
+            serde_json::json!({
+                "public_key": line,
+                "fingerprint": scratch.as_ref().and_then(|dir| fingerprint(dir.path(), line)),
+            })
+        })
+        .collect();
     let shell = accounts.shell(owner_name);
-    Ok(serde_json::json!({"user": owner_name, "exists": true, "shell": shell, "can_login": shell.as_deref().is_some_and(crate::platform::account::can_login_shell), "keys": keys}))
+    let blockers = crate::ssh_login::blockers(owner_name, &home, shell.as_deref(), &policy);
+
+    Ok(serde_json::json!({
+        "user": owner_name,
+        "exists": true,
+        "shell": shell,
+        "can_login": shell.as_deref().is_some_and(crate::platform::account::can_login_shell),
+        "keys": keys,
+        "ssh_port": policy.port,
+        "blockers": blockers,
+    }))
+}
+
+/// `ssh-keygen -lf` for one `authorized_keys` line, or `None` when it cannot
+/// be read as a key.
+fn fingerprint(scratch: &std::path::Path, line: &str) -> Option<String> {
+    let file = scratch.join("key.pub");
+    fs::write(&file, line).ok()?;
+    let output = Command::new(ssh_keygen()).arg("-lf").arg(&file).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 #[derive(Deserialize)]
@@ -97,15 +125,22 @@ async fn generate(
         return error.into_response();
     }
     match create_and_install(&request) {
-        Ok((private_key, public_key, fingerprint)) => ApiResponse::ok_data(
-            "SSH key generated and installed.",
-            serde_json::json!({
-                "private_key": private_key,
-                "public_key": public_key,
-                "fingerprint": fingerprint,
-            }),
-        )
-        .into_response(),
+        Ok((private_key, public_key, fingerprint)) => {
+            let (blockers, repaired, port) = login_report(&request.site_owner);
+
+            ApiResponse::ok_data(
+                "SSH key generated and installed.",
+                serde_json::json!({
+                    "private_key": private_key,
+                    "public_key": public_key,
+                    "fingerprint": fingerprint,
+                    "ssh_port": port,
+                    "blockers": blockers,
+                    "repaired_paths": repaired,
+                }),
+            )
+            .into_response()
+        }
         Err(error) => ApiResponse::error(&error).into_response(),
     }
 }
@@ -152,6 +187,18 @@ fn create_and_install(request: &Request) -> Result<(String, String, String), Str
         .trim()
         .to_string();
     Ok((private_key, public_key.trim().to_string(), fingerprint))
+}
+
+/// What would still refuse this key once it is installed, and the paths that
+/// had to be tightened for sshd to accept it at all.
+fn login_report(owner: &str) -> (Vec<String>, Vec<String>, Option<u16>) {
+    let home = crate::platform::paths().site_home(owner);
+    let policy = crate::ssh_login::SshdPolicy::read();
+    let repaired = crate::ssh_login::allow_strict_modes(&home);
+    let shell = crate::platform::accounts().shell(owner);
+    let blockers = crate::ssh_login::blockers(owner, &home, shell.as_deref(), &policy);
+
+    (blockers, repaired, policy.port)
 }
 
 fn ssh_keygen() -> PathBuf {

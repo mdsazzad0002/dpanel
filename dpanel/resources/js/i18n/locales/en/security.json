@@ -363,7 +363,12 @@
             "sessionsInfo": "{open} open · {keys} SSH key(s)",
             "endConfirm": "End all login sessions of {name}?",
             "ending": "Ending…",
-            "endSessions": "End sessions"
+            "endSessions": "End sessions",
+            "pubkeyOff": "sshd has public key authentication turned off, so no key generated here can log in. Turn PubkeyAuthentication on under Security → SSH first.",
+            "rootLoginBarred": "sshd refuses every root login (PermitRootLogin no), so a key for root cannot be used. Change it under Security → SSH, or make the key for a normal account.",
+            "rootForcedCommands": "sshd only runs forced commands as root (PermitRootLogin forced-commands-only), so an interactive login with this key will be refused.",
+            "keyBlockersTitle": "The key is installed, but SSH will still refuse it",
+            "keyRepairedPaths": "These paths were made owner-writable only, so that sshd accepts the key:"
         }
     },
     "scanProgress": {

@@ -14,6 +14,7 @@ const props = defineProps({
     keyResult: { type: Object, default: null },
     sshHost: { type: String, default: null },
     sshPort: { type: Number, default: null },
+    sshdPolicy: { type: Object, default: () => ({ public_keys: true, permit_root_login: 'prohibit-password' }) },
 });
 const emit = defineEmits(['close', 'action']);
 
@@ -35,6 +36,17 @@ watch(() => props.pending, (now, before) => {
 });
 
 const isRoot = computed(() => Number(props.user?.uid) === 0);
+// A key sshd will refuse is worth saying before it is made, not after: the
+// panel's own SSH settings can bar root logins or public keys altogether.
+const sshdRefusal = computed(() => {
+    if (props.sshdPolicy?.public_keys === false) return t('security.loginUsers.panel.pubkeyOff');
+    if (!isRoot.value) return '';
+    if (props.sshdPolicy?.permit_root_login === 'no') return t('security.loginUsers.panel.rootLoginBarred');
+    if (props.sshdPolicy?.permit_root_login === 'forced-commands-only') return t('security.loginUsers.panel.rootForcedCommands');
+    return '';
+});
+const keyBlockers = computed(() => props.keyResult?.blockers || []);
+const keyRepairedPaths = computed(() => props.keyResult?.repaired_paths || []);
 const loginShells = computed(() => props.shells.filter((item) => !/nologin$/.test(item)));
 const loginCommand = computed(() => {
     if (!props.keyResult?.private_key || !props.sshHost || !props.sshPort) return '';
@@ -104,7 +116,20 @@ const act = (action, extra = {}, confirmText = '') => {
                         <div><h3 class="font-semibold text-slate-800 dark:text-slate-200">{{ t('security.loginUsers.panel.sshKeyTitle') }}</h3><p class="mt-1 text-xs text-slate-500">{{ t('security.loginUsers.panel.sshKeyHelp', { user: user.name, home: user.home }) }}</p><p class="mt-1 text-xs text-slate-500">{{ t('security.loginUsers.panel.sshKeyRequirements') }}</p></div>
                         <div class="flex gap-2"><input v-model.trim="keyComment" maxlength="120" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-800" :placeholder="t('security.loginUsers.panel.keyComment')" /><button type="button" :disabled="busy || !keyComment || !user.can_login" class="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white disabled:opacity-50" @click="act('generate_ssh_key', { comment: keyComment })"><i :class="pending === 'generate_ssh_key' ? 'bi bi-arrow-repeat inline-block animate-spin' : 'bi bi-key'" class="mr-1"></i>{{ t('security.loginUsers.panel.generateSshKey') }}</button></div>
                         <p v-if="!user.can_login" class="text-xs text-amber-700">{{ t('security.loginUsers.panel.enableShellForKey') }}</p>
+                        <p v-if="sshdRefusal" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"><i class="bi bi-exclamation-triangle-fill mr-1" aria-hidden="true"></i>{{ sshdRefusal }}</p>
                         <div v-if="keyResult" class="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950">
+                            <div v-if="keyBlockers.length" class="rounded border border-red-300 bg-red-50 p-2 dark:border-red-900 dark:bg-red-950/60">
+                                <p class="text-xs font-semibold text-red-800 dark:text-red-300">{{ t('security.loginUsers.panel.keyBlockersTitle') }}</p>
+                                <ul class="mt-1 list-disc space-y-1 pl-4 text-[11px] text-red-800 dark:text-red-300">
+                                    <li v-for="reason in keyBlockers" :key="reason">{{ reason }}</li>
+                                </ul>
+                            </div>
+                            <div v-if="keyRepairedPaths.length" class="rounded border border-amber-400 bg-amber-100 p-2 dark:border-amber-700 dark:bg-amber-900/60">
+                                <p class="text-[11px] text-amber-900 dark:text-amber-200">{{ t('security.loginUsers.panel.keyRepairedPaths') }}</p>
+                                <ul class="mt-1 list-disc space-y-0.5 pl-4 font-mono text-[11px] text-amber-900 dark:text-amber-200">
+                                    <li v-for="path in keyRepairedPaths" :key="path">{{ path }}</li>
+                                </ul>
+                            </div>
                             <p class="text-xs font-semibold text-amber-800 dark:text-amber-200">{{ t('security.loginUsers.panel.privateKeyOnce') }}</p>
                             <p class="break-all font-mono text-[11px] text-slate-600 dark:text-slate-300">{{ keyResult.fingerprint }}</p>
                             <button type="button" class="rounded bg-amber-700 px-3 py-1.5 text-xs font-medium text-white" @click="downloadSshKey"><i class="bi bi-download mr-1"></i>{{ t('security.loginUsers.panel.downloadSshKey') }}</button>

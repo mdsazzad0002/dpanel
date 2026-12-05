@@ -30,7 +30,7 @@ struct Request {
     database_password: String,
     database_host: Option<String>,
     database_port: Option<u16>,
-    /// "mariadb" (default) or "postgresql".
+    /// "mariadb" (default), "postgresql" or "sqlite".
     engine: Option<String>,
 }
 
@@ -38,6 +38,8 @@ struct Request {
 enum Engine {
     Mariadb,
     Postgresql,
+    /// A single file inside the site owner's home: no host, port or login.
+    Sqlite,
 }
 
 impl Engine {
@@ -45,6 +47,7 @@ impl Engine {
         match value.unwrap_or("mariadb") {
             "mariadb" | "mysql" => Ok(Self::Mariadb),
             "postgresql" => Ok(Self::Postgresql),
+            "sqlite" => Ok(Self::Sqlite),
             _ => Err("Unsupported database engine.".into()),
         }
     }
@@ -53,6 +56,8 @@ impl Engine {
         match self {
             Self::Mariadb => 3306,
             Self::Postgresql => 5432,
+            // SQLite has no server; the port is written but never used.
+            Self::Sqlite => 0,
         }
     }
 
@@ -61,10 +66,13 @@ impl Engine {
         match (framework, self) {
             ("laravel", Self::Mariadb) => "mysql",
             ("laravel", Self::Postgresql) => "pgsql",
+            ("laravel", Self::Sqlite) => "sqlite",
             ("codeigniter4", Self::Mariadb) => "MySQLi",
             ("codeigniter4", Self::Postgresql) => "Postgre",
+            ("codeigniter4", Self::Sqlite) => "SQLite3",
             (_, Self::Mariadb) => "mysqli",
             (_, Self::Postgresql) => "postgre",
+            (_, Self::Sqlite) => "sqlite3",
         }
     }
 }
@@ -135,6 +143,15 @@ fn apply(request: &Request) -> Result<PathBuf, String> {
         .to_string();
     let driver = engine.driver(&request.framework);
     let updated = match request.framework.as_str() {
+        // SQLite reads only the driver and the file path; the host, port and
+        // login lines in the project's .env are left as they are.
+        "laravel" if engine == Engine::Sqlite => update_env(
+            original,
+            &[
+                ("DB_CONNECTION", driver),
+                ("DB_DATABASE", &request.database_name),
+            ],
+        ),
         "laravel" => update_env(
             original,
             &[
@@ -218,13 +235,14 @@ pub(super) fn referenced_database(framework: &str, config: &str) -> Option<Strin
 }
 
 fn ensure_engine_supported(framework: &str, engine: Engine) -> Result<(), String> {
-    if engine == Engine::Postgresql && framework == "wordpress" {
+    if matches!(engine, Engine::Postgresql | Engine::Sqlite) && framework == "wordpress" {
         return Err("WordPress only runs on MySQL/MariaDB; choose a MariaDB database.".into());
     }
     Ok(())
 }
 
 fn validate(request: &Request) -> Result<(), String> {
+    let engine = Engine::parse(request.engine.as_deref())?;
     let valid_owner = request
         .site_owner
         .chars()
@@ -265,6 +283,10 @@ fn validate(request: &Request) -> Result<(), String> {
     {
         return Err("Project configuration file does not exist.".into());
     }
+    if engine == Engine::Sqlite {
+        // SQLite has no user or password to check, only its file.
+        return validate_sqlite_file(&request.site_owner, &request.database_name);
+    }
     for (value, label) in [
         (&request.database_name, "database name"),
         (&request.database_user, "database user"),
@@ -280,6 +302,25 @@ fn validate(request: &Request) -> Result<(), String> {
     }
     if request.database_password.is_empty() {
         return Err("Database password is empty.".into());
+    }
+    Ok(())
+}
+
+/// The SQLite "database name" is the file itself: it has to sit inside the
+/// site owner's home and already exist.
+fn validate_sqlite_file(site_owner: &str, database_name: &str) -> Result<(), String> {
+    let file = Path::new(database_name);
+    if !file.is_absolute()
+        || !file.starts_with(crate::platform::paths().site_home(site_owner))
+        || file
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+        || file.extension().and_then(|value| value.to_str()) != Some("sqlite")
+    {
+        return Err("Invalid SQLite database file.".into());
+    }
+    if !file.is_file() {
+        return Err("SQLite database file does not exist.".into());
     }
     Ok(())
 }
@@ -524,6 +565,41 @@ mod tests {
             database_port: Some(3306),
             engine: None,
         }
+    }
+
+    #[test]
+    fn sqlite_writes_only_the_driver_and_the_file_path() {
+        assert_eq!(Engine::parse(Some("sqlite")).unwrap().driver("laravel"), "sqlite");
+        let output = update_env(
+            "DB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_DATABASE=app_db\nDB_USERNAME=app_user\n".into(),
+            &[
+                ("DB_CONNECTION", "sqlite"),
+                ("DB_DATABASE", "/home/example/public_html/database/app.sqlite"),
+            ],
+        );
+        assert!(output.contains("DB_CONNECTION=sqlite"));
+        assert!(output.contains("DB_DATABASE=\"/home/example/public_html/database/app.sqlite\""));
+        // The login lines are left alone; SQLite ignores them.
+        assert!(output.contains("DB_USERNAME=app_user"));
+    }
+
+    #[test]
+    fn sqlite_refuses_a_file_outside_the_owners_home_and_wordpress() {
+        assert_eq!(
+            validate_sqlite_file("example", "/etc/passwd.sqlite").unwrap_err(),
+            "Invalid SQLite database file.",
+        );
+        assert_eq!(
+            validate_sqlite_file("example", "/home/example/app.db").unwrap_err(),
+            "Invalid SQLite database file.",
+        );
+        assert_eq!(
+            validate_sqlite_file("example", "/home/example/missing.sqlite").unwrap_err(),
+            "SQLite database file does not exist.",
+        );
+
+        assert!(ensure_engine_supported("wordpress", Engine::Sqlite).is_err());
+        assert!(ensure_engine_supported("laravel", Engine::Sqlite).is_ok());
     }
 
     #[test]

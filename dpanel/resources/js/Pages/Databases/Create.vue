@@ -26,6 +26,10 @@ const props = defineProps({
         type: Object,
         default: () => ({ installed: false, active: false }),
     },
+    sqlite: {
+        type: Object,
+        default: () => ({ installed: true, active: true }),
+    },
 });
 
 const prefillDomain = new URLSearchParams(window.location.search).get('domain') || '';
@@ -48,9 +52,15 @@ const panelRoute = (name, params = {}) => (
 const showPassword = ref(false);
 const isPostgresql = computed(() => form.engine === 'postgresql');
 const isMongodb = computed(() => form.engine === 'mongodb');
+// A SQLite database is a file in the website's own root: no server, no login.
+const isSqlite = computed(() => form.engine === 'sqlite');
 // PostgreSQL and MongoDB databases are always created on this server.
-const isLocalOnly = computed(() => isPostgresql.value || isMongodb.value);
-const localHost = computed(() => (isMongodb.value ? '127.0.0.1:27017' : '127.0.0.1:5432'));
+const isLocalOnly = computed(() => isPostgresql.value || isMongodb.value || isSqlite.value);
+const localHost = computed(() => {
+    if (isSqlite.value) return `database/${form.database_name || 'name'}.sqlite`;
+
+    return isMongodb.value ? '127.0.0.1:27017' : '127.0.0.1:5432';
+});
 const engineOptions = computed(() => [
     { value: 'mariadb', label: 'MariaDB / MySQL', hint: t('databases.create.opensIn', { tool: 'phpMyAdmin' }), disabled: false },
     {
@@ -64,6 +74,12 @@ const engineOptions = computed(() => [
         label: 'MongoDB',
         hint: !props.mongodb.installed ? t('databases.create.notInstalled') : t('databases.create.opensIn', { tool: 'Mongo Admin' }),
         disabled: !props.mongodb.installed,
+    },
+    {
+        value: 'sqlite',
+        label: 'SQLite',
+        hint: t('databases.create.sqliteHint'),
+        disabled: false,
     },
 ].filter((option) => !isClosedRoute(`databases.${option.value}`, page.props.platform?.closedRoutes ?? [])));
 const useRemoteHost = ref(false);
@@ -86,9 +102,16 @@ watch(
     () => form.engine,
     (engine) => {
         if (engine !== 'mariadb') {
-            // PostgreSQL and MongoDB databases are always local and UTF-8.
+            // PostgreSQL, MongoDB and SQLite are always local and UTF-8.
             useRemoteHost.value = false;
             form.database_host = '127.0.0.1';
+        }
+        if (engine === 'sqlite') {
+            // The panel creates the file and fills in its path.
+            form.database_user = '';
+            form.database_password = '';
+        } else if (form.database_user === '') {
+            form.database_user = suggestedDatabaseUser.value;
         }
     },
 );
@@ -160,7 +183,7 @@ watch(
             <form class="grid gap-4 rounded-xl border border-slate-200 bg-white p-6 md:grid-cols-2 dark:border-slate-800 dark:bg-slate-900" @submit.prevent="submit">
                 <fieldset class="md:col-span-2">
                     <legend class="mb-1 block text-sm">{{ t('databases.create.engine') }}</legend>
-                    <div class="grid gap-2 sm:grid-cols-3">
+                    <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                         <label
                             v-for="option in engineOptions"
                             :key="option.value"
@@ -210,14 +233,14 @@ watch(
                     <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">{{ t('databases.create.prefixHelp') }}</p>
                     <p v-if="form.errors.database_name" class="mt-1 text-xs text-red-600">{{ form.errors.database_name }}</p>
                 </div>
-                <div>
+                <div v-if="!isSqlite">
                     <label class="mb-1 block text-sm">{{ t('databases.form.user') }}</label>
                     <div class="flex rounded-md border border-slate-300 bg-white focus-within:border-blue-500 dark:border-slate-700 dark:bg-slate-800"><span class="flex items-center border-r border-slate-300 bg-slate-50 px-3 font-mono text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">{{ selectedOwnerPrefix ? `${selectedOwnerPrefix}_` : 'owner_' }}</span><input v-model="form.database_user" maxlength="31" required type="text" placeholder="domain_user" class="min-w-0 flex-1 border-0 bg-transparent px-3 py-2 text-sm focus:ring-0" /></div>
                     <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">{{ t('databases.create.prefixHelp') }}</p>
                     <div v-if="form.domain" class="mt-2 flex flex-wrap items-center gap-1.5 text-xs"><span class="text-slate-500 dark:text-slate-400">{{ t('databases.create.suggestions') }}</span><button v-for="suggestion in databaseUserSuggestions" :key="suggestion" type="button" class="rounded-full border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-slate-600 hover:border-blue-300 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300" @click="form.database_user = suggestion">{{ suggestion }}</button></div>
                     <p v-if="form.errors.database_user" class="mt-1 text-xs text-red-600">{{ form.errors.database_user }}</p>
                 </div>
-                <div>
+                <div v-if="!isSqlite">
                     <label class="mb-1 block text-sm">{{ t('databases.form.password') }}</label>
                     <div class="flex items-center gap-2">
                         <input
@@ -265,9 +288,9 @@ watch(
                     <p v-if="form.errors.database_host" class="mt-1 text-xs text-red-600">{{ form.errors.database_host }}</p>
                 </div>
                 <div v-if="isLocalOnly">
-                    <label class="mb-1 block text-sm">{{ t('databases.form.host') }}</label>
+                    <label class="mb-1 block text-sm">{{ isSqlite ? t('databases.form.file') : t('databases.form.host') }}</label>
                     <input :value="localHost" type="text" disabled class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:disabled:bg-slate-900" />
-                    <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">{{ isMongodb ? t('databases.create.mongoLocal') : t('databases.create.pgLocal') }}</p>
+                    <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">{{ isSqlite ? t('databases.create.sqliteLocal') : (isMongodb ? t('databases.create.mongoLocal') : t('databases.create.pgLocal')) }}</p>
                 </div>
                 <div v-if="!isLocalOnly">
                     <label class="mb-1 block text-sm">{{ t('databases.form.charset') }}</label>

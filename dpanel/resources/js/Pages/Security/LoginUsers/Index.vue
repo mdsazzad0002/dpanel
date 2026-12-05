@@ -15,6 +15,9 @@ const panelRoute = (name, params = {}) => token.value ? route(name, { token: tok
 const users = ref([]);
 const shells = ref([]);
 const sshPort = ref(null);
+// What sshd itself allows, so the panel can warn before a key is made for an
+// account sshd will refuse anyway.
+const sshdPolicy = ref({ public_keys: true, permit_root_login: 'prohibit-password' });
 const loading = ref(false);
 // Name of the action in flight ('' when idle), so only its button spins.
 const pendingAction = ref('');
@@ -51,6 +54,10 @@ const load = async () => {
         users.value = data.users || [];
         shells.value = data.shells || [];
         sshPort.value = data.ssh_port || null;
+        sshdPolicy.value = {
+            public_keys: data.public_keys !== false,
+            permit_root_login: data.permit_root_login || 'prohibit-password',
+        };
     } catch (e) { error.value = errorMessage(e, t('security.loginUsers.index.loadFailed')); } finally { loading.value = false; }
 };
 
@@ -144,6 +151,6 @@ onMounted(load);
             </section>
         </div>
 
-        <LoginUserPanel :user="selectedUser" :shells="shells" :ssh-host="props.sshHost" :ssh-port="sshPort" :busy="pendingAction !== ''" :pending="pendingAction" :error="error" :notice="notice" :key-result="keyResult" @close="selectedName = ''; keyResult = null; notice = ''" @action="runAction" />
+        <LoginUserPanel :user="selectedUser" :shells="shells" :ssh-host="props.sshHost" :ssh-port="sshPort" :sshd-policy="sshdPolicy" :busy="pendingAction !== ''" :pending="pendingAction" :error="error" :notice="notice" :key-result="keyResult" @close="selectedName = ''; keyResult = null; notice = ''" @action="runAction" />
     </AuthenticatedLayout>
 </template>

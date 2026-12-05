@@ -46,6 +46,7 @@ const props = defineProps({
     },
     databaseConnection: { type: Object, default: () => ({ available: false }) },
     connectedDatabase: { type: String, default: null },
+    connectedDatabaseId: { type: String, default: null },
     phpVersions: { type: Array, default: () => [] },
     queueWorkerCount: { type: Number, default: 0 },
     // Admins only: { installed, env, server_ip }.
@@ -151,6 +152,7 @@ const showQueueWorkers = computed(() => props.queueWorkerCount > 0
                         :root-inspection="rootInspection"
                         :database-connection="databaseConnection"
                         :connected-database="connectedDatabase"
+                        :connected-database-id="connectedDatabaseId"
                     />
                 </div>
             </section>

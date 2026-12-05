@@ -113,6 +113,8 @@
         "empty": "এখনও কোনো group নেই। বর্তমানে প্রতিটি token সব tool ব্যবহার করতে পারে।"
     },
     "selfConnection": {
+            "sqliteFile": "SQLite ফাইল",
+            "sqliteFileHelp": ".sqlite ফাইলের পুরো path; ফাইলটিতে panel-এর table থাকতে হবে এবং panel-এর user লিখতে পারতে হবে।",
         "requestFailed": "Request ব্যর্থ হয়েছে।",
         "applyDbConfirm": "এটি বর্তমান configuration-এর backup নেবে, নতুন database connection লিখবে, এবং PHP-FPM ও queue worker restart করবে। পরে যাচাই ব্যর্থ হলে dpanel নিজে থেকে আগের configuration ফিরিয়ে আনবে। চালিয়ে যাবেন?",
         "applyRedisConfirm": "এটি বর্তমান configuration-এর backup নেবে, নতুন Redis connection লিখবে, এবং PHP-FPM ও queue worker restart করবে। পরে যাচাই ব্যর্থ হলে dpanel নিজে থেকে আগের configuration ফিরিয়ে আনবে। চালিয়ে যাবেন?",

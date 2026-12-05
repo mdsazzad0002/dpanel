@@ -20,6 +20,12 @@ const error = ref('');
 const result = ref(null);
 const copied = ref('');
 const sshStatus = ref(props.sshStatus);
+// Why sshd would still refuse a key that is correctly installed: its own
+// policy, the account's shell, or a home directory others may write.
+const blockers = computed(() => result.value?.blockers?.length
+    ? result.value.blockers
+    : (sshStatus.value?.blockers || []));
+const repairedPaths = computed(() => result.value?.repaired_paths || []);
 const loginCommand = computed(() => {
     const file = `${props.website.domain}-deploy-key`;
     const privateKey = result.value?.private_key || 'PASTE_PRIVATE_KEY_HERE';
@@ -116,6 +122,18 @@ const downloadPrivateKey = () => {
                     <div class="rounded-lg bg-slate-50 p-3 dark:bg-slate-800"><p class="text-xs text-slate-500">{{ t('websites.sshKey.systemUserStatus') }}</p><p class="mt-1 font-medium">{{ sshStatus?.exists ? t('websites.sshKey.userExists') : t('websites.sshKey.userMissing') }}</p></div>
                     <div class="rounded-lg bg-slate-50 p-3 dark:bg-slate-800"><p class="text-xs text-slate-500">{{ t('websites.sshKey.loginPermission') }}</p><p class="mt-1 font-medium">{{ sshStatus?.can_login ? t('websites.sshKey.loginAllowed') : t('websites.sshKey.loginDisabled') }}</p><p v-if="sshStatus?.shell" class="mt-1 break-all text-xs text-slate-500">{{ sshStatus.shell }}</p></div>
                     <div class="rounded-lg bg-slate-50 p-3 dark:bg-slate-800"><p class="text-xs text-slate-500">{{ t('websites.sshKey.installedKeys') }}</p><p class="mt-1 font-medium">{{ sshStatus?.keys?.length || 0 }}</p></div>
+                </div>
+                <div v-if="blockers.length" class="mt-4 rounded-lg border border-red-300 bg-red-50 p-3 dark:border-red-900 dark:bg-red-950/40">
+                    <p class="text-sm font-semibold text-red-800 dark:text-red-300"><i class="bi bi-exclamation-triangle-fill mr-1" aria-hidden="true"></i>{{ t('websites.sshKey.blockersTitle') }}</p>
+                    <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-red-800 dark:text-red-300">
+                        <li v-for="reason in blockers" :key="reason">{{ reason }}</li>
+                    </ul>
+                </div>
+                <div v-if="repairedPaths.length" class="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                    <p>{{ t('websites.sshKey.repairedPaths') }}</p>
+                    <ul class="mt-1 list-disc space-y-1 pl-5 font-mono text-xs">
+                        <li v-for="path in repairedPaths" :key="path">{{ path }}</li>
+                    </ul>
                 </div>
                 <p v-if="sshStatus && !sshStatus.unavailable && !sshStatus.keys?.length" class="mt-4 text-sm text-slate-500">{{ t('websites.sshKey.noKeys') }}</p>
                 <div v-if="sshStatus?.keys?.length" class="mt-4 space-y-3">

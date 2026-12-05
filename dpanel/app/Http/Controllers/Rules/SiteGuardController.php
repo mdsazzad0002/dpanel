@@ -176,6 +176,9 @@ class SiteGuardController extends Controller
         if ($validated['enabled']) {
             $domains = Website::query()->where('parent_id', $website->id)->pluck('domain')
                 ->push($website->domain)->map(fn ($domain) => (string) $domain)->unique()->values();
+            // A zone lookup and a record update per domain, each able to wait
+            // on Cloudflare, so a site with many aliases needs the headroom.
+            set_time_limit(60 + (count($domains) * 60));
             try {
                 $cloudflare->enableForDomains($domains->all());
             } catch (\RuntimeException $exception) {
@@ -192,12 +195,14 @@ class SiteGuardController extends Controller
             return $this->applied($reloader, $website, 'DDoS protection enabled; Cloudflare proxy and origin-only access are on');
         }
 
-        if ($setting->ddos_enabled) {
-            $setting->ddos_enabled = false;
-            $setting->cloudflare_only = (bool) ($setting->ddos_cloudflare_only_before ?? false);
-            $setting->ddos_cloudflare_only_before = null;
-            $setting->save();
+        if (! $setting->ddos_enabled) {
+            return back()->with('success', 'DDoS protection is already off for this website');
         }
+
+        $setting->ddos_enabled = false;
+        $setting->cloudflare_only = (bool) ($setting->ddos_cloudflare_only_before ?? false);
+        $setting->ddos_cloudflare_only_before = null;
+        $setting->save();
 
         return $this->applied($reloader, $website, 'DDoS rate limiting disabled; Cloudflare DNS proxy remains enabled');
     }

@@ -34,6 +34,12 @@ class DatabaseDumper
         $name = (preg_replace('/[^A-Za-z0-9._-]+/', '-', (string) $database->database_name) ?: 'database')
             .'-'.now()->format('Y-m-d_H-i-s');
 
+        if ($database->isSqlite()) {
+            // The file belongs to the site's user, not the panel; it is
+            // downloaded from the File Manager instead of dumped here.
+            throw new RuntimeException('A SQLite database is a single file. Download '.$database->sqliteFilePath().' from the File Manager instead.');
+        }
+
         try {
             if ($database->isMongodb()) {
                 $this->mongodump($database, $base.'.archive.gz');

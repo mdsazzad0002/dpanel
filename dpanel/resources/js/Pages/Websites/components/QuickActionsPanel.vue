@@ -25,6 +25,11 @@ const props = defineProps({
         type: String,
         default: null,
     },
+    // Id of the database record that name resolves to (deferred).
+    connectedDatabaseId: {
+        type: String,
+        default: null,
+    },
     // Rendered inside another panel (the file manager drawer) instead of the
     // Manage page hero: drop the column layout and the links that only make
     // sense from the Manage page.
@@ -83,7 +88,11 @@ const fixProjectPermissions = async () => {
 const availableDatabases = computed(() => props.databaseConnection?.databases || []);
 const databasePanelOpen = ref(false);
 const connectingDatabaseId = ref('');
-const connectedDatabaseEntry = computed(() => availableDatabases.value.find((db) => db.database_name === props.connectedDatabase) || null);
+// The id decides which row is connected; the name is only the fallback while
+// the deferred id is still loading.
+const connectedDatabaseEntry = computed(() => availableDatabases.value.find((db) => props.connectedDatabaseId && String(db.id) === String(props.connectedDatabaseId))
+    || availableDatabases.value.find((db) => db.database_name === props.connectedDatabase || (db.sqlite_path && db.sqlite_path === props.connectedDatabase))
+    || null);
 const singleDatabaseConnected = computed(() => availableDatabases.value.length === 1 && connectedDatabaseEntry.value !== null);
 
 const connectProjectDatabase = async (databaseId = '') => {
@@ -95,7 +104,7 @@ const connectProjectDatabase = async (databaseId = '') => {
             body: databaseId ? { database_id: databaseId } : {},
         });
         pushToast?.(data.message || t('websites.quick.dbConnected'), 'success');
-        router.reload({ only: ['connectedDatabase'], preserveScroll: true });
+        router.reload({ only: ['connectedDatabase', 'connectedDatabaseId'], preserveScroll: true });
     } catch (error) {
         pushToast?.(error?.message || t('websites.quick.dbFailed'), 'error');
     } finally {
@@ -290,6 +299,7 @@ const checkWebsiteStatus = async () => {
             :website="website"
             :databases="availableDatabases"
             :connected-database="connectedDatabase"
+            :connected-database-id="connectedDatabaseId"
             :app-label="detectedAppLabel"
             :mysql-only="detectedApp === 'wordpress'"
             :connecting-id="connectingDatabaseId"

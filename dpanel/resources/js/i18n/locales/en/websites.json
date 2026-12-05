@@ -227,6 +227,7 @@
         "user": "User: {user}",
         "connected": "Connected",
         "requiresMysql": "{app} requires MySQL/MariaDB",
+        "unsupportedEngine": "{engine} can't be written into this project's config",
         "connecting": "Connecting…",
         "reconnect": "Reconnect",
         "connect": "Connect",
@@ -672,7 +673,9 @@
         "knownHosts": "Run from a trusted computer: {cmd}",
         "regenConfirm": "The current private key will no longer be shown. Generate a new key?",
         "failed": "Key generation failed.",
-        "copyFailed": "Could not copy to the clipboard."
+        "copyFailed": "Could not copy to the clipboard.",
+        "blockersTitle": "The key is installed, but SSH will still refuse it",
+        "repairedPaths": "These paths were made owner-writable only, because sshd refuses a key behind a folder other accounts may write:"
     },
     "phpInfo": {
         "pageTitle": "PHP Info - {domain}",

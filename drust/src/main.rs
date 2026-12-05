@@ -21,6 +21,7 @@ mod runtimes;
 mod mongo_admin;
 mod mongodb;
 mod service_toggle;
+mod ssh_login;
 mod sso_ticket;
 mod postgresql;
 mod script;

@@ -366,6 +366,86 @@ class DatabaseEngineTest extends TestCase
             ->assertSessionHas('error');
     }
 
+    public function test_sqlite_databases_are_created_as_a_file_in_the_site_root(): void
+    {
+        Http::fake();
+        $path = '/home/siteowner/public_html/database/siteowner_shop_db.sqlite';
+        $filemanager = $this->mock(\App\Services\Filemanager\FilemanagerService::class);
+        $filemanager->shouldReceive('fileExists')->once()->with($path)->andReturn(false);
+        $filemanager->shouldReceive('ensureDirectoryExists')->once()->with('siteowner', '/home/siteowner/public_html/database');
+        $filemanager->shouldReceive('writeTextFile')->once()->with('siteowner', $path, '');
+
+        $this->request()
+            ->post("/dpt{$this->token}/databases", [
+                'engine' => 'sqlite',
+                'domain' => 'shop.test',
+                'database_name' => 'shop_db',
+            ])
+            ->assertRedirect();
+
+        $database = DatabaseRequest::query()->sole();
+        $this->assertSame('sqlite', $database->engine);
+        $this->assertSame('active', $database->status);
+        $this->assertSame('siteowner_shop_db', $database->database_name);
+        // No server, no login: the record keeps the file's path instead.
+        $this->assertSame($path, $database->database_host);
+        $this->assertSame($path, $database->sqliteFilePath());
+        $this->assertSame('', $database->database_user);
+        $this->assertSame('', $database->database_password);
+        $this->assertSame('UTF-8', $database->charset);
+        // A SQLite database never reaches the MariaDB/PostgreSQL API.
+        Http::assertNothingSent();
+    }
+
+    public function test_a_sqlite_file_that_already_exists_is_never_overwritten(): void
+    {
+        Http::fake();
+        $filemanager = $this->mock(\App\Services\Filemanager\FilemanagerService::class);
+        $filemanager->shouldReceive('fileExists')->once()->andReturn(true);
+        $filemanager->shouldNotReceive('writeTextFile');
+
+        $this->request()
+            ->post("/dpt{$this->token}/databases", [
+                'engine' => 'sqlite',
+                'domain' => 'shop.test',
+                'database_name' => 'shop_db',
+            ])
+            ->assertRedirect();
+
+        // The record is kept as failed so the admin sees why.
+        $this->assertSame('failed', DatabaseRequest::query()->sole()->status);
+    }
+
+    public function test_deleting_a_sqlite_database_with_the_box_ticked_deletes_its_file(): void
+    {
+        $path = '/home/siteowner/public_html/database/siteowner_sqlite_db.sqlite';
+        $database = $this->createDatabase('sqlite');
+        $database->update(['database_user' => '', 'database_password' => '', 'database_host' => $path]);
+        $filemanager = $this->mock(\App\Services\Filemanager\FilemanagerService::class);
+        $filemanager->shouldReceive('fileExists')->once()->with($path)->andReturn(true);
+        $filemanager->shouldReceive('deletePath')->once()->with('siteowner', $path);
+
+        $this->request()
+            ->delete("/dpt{$this->token}/databases/{$database->id}", ['drop_from_server' => true])
+            ->assertRedirect();
+
+        $this->assertSame(0, DatabaseRequest::query()->count());
+    }
+
+    public function test_the_list_shows_a_sqlite_databases_file_path(): void
+    {
+        $path = '/home/siteowner/public_html/database/siteowner_sqlite_db.sqlite';
+        $this->createDatabase('sqlite')->update(['database_host' => $path]);
+
+        $this->request()
+            ->get("/dpt{$this->token}/databases/list")
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('Databases/List')
+                ->where('databaseRequests.0.engine', 'sqlite')
+                ->where('databaseRequests.0.sqlite_path', $path));
+    }
+
     /**
      * @param  array<string, mixed>  $overrides
      * @return array<string, mixed>

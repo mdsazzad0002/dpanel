@@ -16,6 +16,12 @@ class DatabaseRequest extends Model
 
     public const ENGINE_MONGODB = 'mongodb';
 
+    /**
+     * A file-backed database: no server, no user. The record's database_host
+     * holds the absolute path of the .sqlite file inside the site's root.
+     */
+    public const ENGINE_SQLITE = 'sqlite';
+
     protected $fillable = [
         'id',
         'engine',
@@ -42,6 +48,17 @@ class DatabaseRequest extends Model
     public function isMongodb(): bool
     {
         return $this->engine === self::ENGINE_MONGODB;
+    }
+
+    public function isSqlite(): bool
+    {
+        return $this->engine === self::ENGINE_SQLITE;
+    }
+
+    /** Absolute path of the .sqlite file, for file-backed databases only. */
+    public function sqliteFilePath(): string
+    {
+        return $this->isSqlite() ? (string) $this->database_host : '';
     }
 
     public function assignedUser(): BelongsTo

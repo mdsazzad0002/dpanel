@@ -113,6 +113,8 @@
         "empty": "No groups yet. Every token currently has access to all tools."
     },
     "selfConnection": {
+            "sqliteFile": "SQLite file",
+            "sqliteFileHelp": "Absolute path of the .sqlite file; it must already hold the panel's tables and be writable by the panel's user.",
         "requestFailed": "Request failed.",
         "applyDbConfirm": "This will back up the current configuration, write the new database connection, and restart PHP-FPM and queue workers. If verification fails afterward, dpanel will automatically restore the previous configuration. Continue?",
         "applyRedisConfirm": "This will back up the current configuration, write the new Redis connection, and restart PHP-FPM and queue workers. If verification fails afterward, dpanel will automatically restore the previous configuration. Continue?",

@@ -5,9 +5,9 @@ namespace App\Http\Controllers\Security;
 use App\Http\Controllers\Controller;
 use App\Models\IpAddress;
 use App\Services\ActivityLogService;
+use App\Services\Platform\DrustApi;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Http;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -18,7 +18,10 @@ use Inertia\Response;
  */
 class LoginUserController extends Controller
 {
-    public function __construct(private readonly ActivityLogService $activity) {}
+    public function __construct(
+        private readonly ActivityLogService $activity,
+        private readonly DrustApi $drust,
+    ) {}
 
     public function index(Request $request): Response
     {
@@ -34,7 +37,7 @@ class LoginUserController extends Controller
         $this->authorizeOwner($request);
 
         try {
-            return response()->json(['ok' => true, ...$this->drust()]);
+            return response()->json(['ok' => true, ...$this->loginUsers()]);
         } catch (\RuntimeException $e) {
             return response()->json(['ok' => false, 'message' => $e->getMessage()], 502);
         }
@@ -61,7 +64,7 @@ class LoginUserController extends Controller
         ], fn ($value) => $value !== null);
 
         try {
-            $result = $this->drust($payload);
+            $result = $this->loginUsers($payload);
         } catch (\RuntimeException $e) {
             return response()->json(['ok' => false, 'message' => $e->getMessage()], 422);
         }
@@ -83,31 +86,9 @@ class LoginUserController extends Controller
      * @param  array<string, string>|null  $payload
      * @return array<string, mixed>
      */
-    private function drust(?array $payload = null): array
+    private function loginUsers(?array $payload = null): array
     {
-        $baseUrl = trim((string) config('dpanel.execution_api_base_url', ''));
-        if ($baseUrl === '') {
-            throw new \RuntimeException('drust API is not configured.');
-        }
-
-        $request = Http::acceptJson()->asJson()->timeout(30);
-        $token = trim((string) config('dpanel.execution_api_token', ''));
-        if ($token !== '') {
-            $request = $request->withToken($token);
-        }
-
-        try {
-            $url = rtrim($baseUrl, '/').'/api/v1/login-users';
-            $response = $payload === null ? $request->get($url) : $request->post($url, $payload);
-        } catch (\Throwable $e) {
-            throw new \RuntimeException('drust API request failed: '.$e->getMessage(), previous: $e);
-        }
-
-        $json = $response->json();
-        $json = is_array($json) ? $json : [];
-        if (! $response->successful() || ! (bool) ($json['success'] ?? false)) {
-            throw new \RuntimeException((string) ($json['message'] ?? 'drust API failed.'));
-        }
+        $json = $this->drust->call('/api/v1/login-users', $payload, 30);
 
         return $payload === null ? (array) ($json['data'] ?? []) : [
             'message' => (string) ($json['message'] ?? 'Done.'),

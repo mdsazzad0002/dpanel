@@ -110,9 +110,22 @@ pub fn generate_ssh_key(name: &str, comment: &str) -> Result<Value, String> {
         })
         .map_err(|error| format!("Unable to set SSH key permissions: {error}"))?;
 
-    Ok(
-        json!({"user": name, "private_key": private_key, "public_key": public_key, "fingerprint": fingerprint}),
-    )
+    // sshd may still refuse this key: its own policy, the account's shell, or
+    // a home directory other accounts may write. Say so rather than report a
+    // success the person then spends an evening on.
+    let policy = crate::ssh_login::SshdPolicy::read();
+    let relaxed = crate::ssh_login::allow_strict_modes(&home);
+    let blockers = crate::ssh_login::blockers(name, &home, Some(user.shell.as_str()), &policy);
+
+    Ok(json!({
+        "user": name,
+        "private_key": private_key,
+        "public_key": public_key,
+        "fingerprint": fingerprint,
+        "ssh_port": policy.port,
+        "blockers": blockers,
+        "repaired_paths": relaxed,
+    }))
 }
 
 const NOBODY_UID: u32 = 65534;
@@ -284,25 +297,17 @@ pub fn list() -> Result<Value, String> {
             })
         })
         .collect();
-    Ok(json!({ "users": users, "shells": display_shells(), "ssh_port": effective_ssh_port() }))
+    let policy = crate::ssh_login::SshdPolicy::read();
+
+    Ok(json!({
+        "users": users,
+        "shells": display_shells(),
+        "ssh_port": policy.port,
+        "public_keys": policy.public_keys,
+        "permit_root_login": policy.permit_root_login,
+    }))
 }
 
-fn effective_ssh_port() -> Option<u16> {
-    let output =
-        Command::new(crate::platform::paths().binary_or_name(crate::platform::paths::Tool::Sshd))
-            .arg("-T")
-            .output()
-            .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("port ")
-                .and_then(|value| value.trim().parse::<u16>().ok())
-        })
-}
 
 fn find_user(name: &str) -> Result<PasswdEntry, String> {
     passwd_entries()?

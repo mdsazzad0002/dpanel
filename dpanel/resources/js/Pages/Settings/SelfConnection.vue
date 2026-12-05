@@ -34,6 +34,9 @@ const db = makeSection({
     host: '', port: 3306, database: '', username: '', password: '',
     charset: 'utf8mb4', collation: 'utf8mb4_unicode_ci', driver: 'mysql', ssl_ca_path: '',
 });
+// SQLite is one file on this server, so the host, port and login fields don't
+// apply to it; only the file path does.
+const dbIsSqlite = computed(() => db.form.value.driver === 'sqlite');
 const redis = makeSection({
     host: '', port: 6379, username: '', password: '', database: 0, tls: false,
 });
@@ -46,11 +49,15 @@ const redisTested = computed(() => redis.testResult.value?.success && redis.test
 const canApplyDb = computed(() => dbTested.value && (db.testResult.value?.schema_ready || db.forceApplyWithoutSchema.value));
 const canApplyRedis = computed(() => redisTested.value);
 
+const databasePayload = () => (dbIsSqlite.value
+    ? { driver: 'sqlite', database: db.form.value.database }
+    : db.form.value);
+
 const testDatabase = async () => {
     db.testing.value = true;
     db.testResult.value = null;
     try {
-        const { data } = await axios.post(panelRoute('self-connection.database.test'), db.form.value);
+        const { data } = await axios.post(panelRoute('self-connection.database.test'), databasePayload());
         db.testResult.value = data;
         db.testedSignature.value = signature(db.form.value);
     } catch (e) {
@@ -80,7 +87,7 @@ const applyDatabase = async () => {
     db.applyResult.value = null;
     try {
         const { data } = await axios.post(panelRoute('self-connection.database.apply'), {
-            ...db.form.value,
+            ...databasePayload(),
             force_apply_without_schema: db.forceApplyWithoutSchema.value,
         });
         db.applyResult.value = data;
@@ -122,7 +129,7 @@ const applyRedis = async () => {
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <h2 class="text-base font-semibold">{{ t('settings.selfConnection.dbTitle') }}</h2>
                     <p class="text-xs text-slate-500 dark:text-slate-400">
-                        <i18n-t keypath="settings.selfConnection.currentDb" scope="global"><template #host><code>{{ current.database.host }}:{{ current.database.port }}</code></template><template #database><code>{{ current.database.database }}</code></template></i18n-t>
+                        <i18n-t keypath="settings.selfConnection.currentDb" scope="global"><template #host><code>{{ current.database.driver === 'sqlite' ? 'sqlite' : `${current.database.host}:${current.database.port}` }}</code></template><template #database><code>{{ current.database.database }}</code></template></i18n-t>
                     </p>
                 </div>
 
@@ -137,23 +144,24 @@ const applyRedis = async () => {
                 </div>
 
                 <div class="mt-4 grid gap-3 md:grid-cols-2">
-                    <div>
+                    <div v-if="!dbIsSqlite">
                         <label class="mb-1 block text-sm">{{ t('settings.selfConnection.host') }}</label>
                         <input v-model="db.form.value.host" type="text" placeholder="db.example.com" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" />
                     </div>
-                    <div>
+                    <div v-if="!dbIsSqlite">
                         <label class="mb-1 block text-sm">{{ t('settings.selfConnection.port') }}</label>
                         <input v-model.number="db.form.value.port" type="number" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" />
                     </div>
-                    <div>
-                        <label class="mb-1 block text-sm">{{ t('settings.selfConnection.database') }}</label>
-                        <input v-model="db.form.value.database" type="text" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" />
+                    <div :class="dbIsSqlite ? 'md:col-span-2' : ''">
+                        <label class="mb-1 block text-sm">{{ dbIsSqlite ? t('settings.selfConnection.sqliteFile') : t('settings.selfConnection.database') }}</label>
+                        <input v-model="db.form.value.database" type="text" :placeholder="dbIsSqlite ? '/var/www/dpanel/database/database.sqlite' : ''" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" />
+                        <p v-if="dbIsSqlite" class="mt-1 text-xs text-slate-500 dark:text-slate-400">{{ t('settings.selfConnection.sqliteFileHelp') }}</p>
                     </div>
-                    <div>
+                    <div v-if="!dbIsSqlite">
                         <label class="mb-1 block text-sm">{{ t('settings.selfConnection.username') }}</label>
                         <input v-model="db.form.value.username" type="text" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" />
                     </div>
-                    <div>
+                    <div v-if="!dbIsSqlite">
                         <label class="mb-1 block text-sm">{{ t('settings.selfConnection.password') }}</label>
                         <div class="flex items-center gap-2">
                             <input v-model="db.form.value.password" :type="db.showPassword.value ? 'text' : 'password'" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" />
@@ -167,17 +175,18 @@ const applyRedis = async () => {
                         <select v-model="db.form.value.driver" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800">
                             <option value="mysql">mysql</option>
                             <option value="mariadb">mariadb</option>
+                            <option value="sqlite">sqlite</option>
                         </select>
                     </div>
-                    <div>
+                    <div v-if="!dbIsSqlite">
                         <label class="mb-1 block text-sm">{{ t('settings.selfConnection.charset') }}</label>
                         <input v-model="db.form.value.charset" type="text" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" />
                     </div>
-                    <div>
+                    <div v-if="!dbIsSqlite">
                         <label class="mb-1 block text-sm">{{ t('settings.selfConnection.collation') }}</label>
                         <input v-model="db.form.value.collation" type="text" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" />
                     </div>
-                    <div class="md:col-span-2">
+                    <div v-if="!dbIsSqlite" class="md:col-span-2">
                         <label class="mb-1 block text-sm">{{ t('settings.selfConnection.sslCa') }}</label>
                         <input v-model="db.form.value.ssl_ca_path" type="text" placeholder="/etc/ssl/certs/rds-ca.pem" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" />
                     </div>

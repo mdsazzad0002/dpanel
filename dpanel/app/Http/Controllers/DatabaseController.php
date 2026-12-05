@@ -35,6 +35,7 @@ class DatabaseController extends Controller
         private readonly PgAdminSsoService $pgAdmin,
         private readonly MongodbServiceManager $mongodb,
         private readonly MongoAdminClient $mongoAdmin,
+        private readonly \App\Services\Filemanager\FilemanagerService $filemanager,
     ) {
     }
 
@@ -61,6 +62,8 @@ class DatabaseController extends Controller
                 ->all(),
             'postgresql' => $this->postgresqlAvailability(),
             'mongodb' => $this->mongodbAvailability(),
+            // SQLite is a file inside the site's own root, so it needs no server.
+            'sqlite' => ['installed' => true, 'active' => true],
         ]);
     }
 
@@ -185,17 +188,25 @@ class DatabaseController extends Controller
 
         $input = $request->all();
         $engine = $this->engineFrom($input);
-        $suffixes = Validator::make($input, [
+        $isSqlite = $engine === DatabaseRequestModel::ENGINE_SQLITE;
+        $suffixes = Validator::make($input, array_filter([
             'database_name' => ['required', 'string', 'max:31', 'regex:/^[A-Za-z0-9_]+$/'],
-            'database_user' => ['required', 'string', 'max:31', 'regex:/^[A-Za-z0-9_]+$/'],
-        ])->validate();
+            // A SQLite database is a file; it has no user to create.
+            'database_user' => $isSqlite ? null : ['required', 'string', 'max:31', 'regex:/^[A-Za-z0-9_]+$/'],
+        ]))->validate();
         $domain = strtolower(trim((string) ($input['domain'] ?? '')));
         $website = Website::query()->visibleTo($request->user())->whereRaw('LOWER(domain) = ?', [$domain])->first();
         abort_if($website === null || trim((string) $website->site_owner) === '', 422, 'Select a website with a system owner before creating a database.');
         $ownerPrefix = $this->sanitizeDatabasePrefix((string) $website->site_owner).'_';
         $maxLength = $this->maxIdentifierLength($engine);
         $input['database_name'] = substr($ownerPrefix, 0, $maxLength - strlen($suffixes['database_name'])).$suffixes['database_name'];
-        $input['database_user'] = substr($ownerPrefix, 0, $maxLength - strlen($suffixes['database_user'])).$suffixes['database_user'];
+        if ($isSqlite) {
+            $input['database_user'] = '';
+            $input['database_password'] = '';
+            $input['database_host'] = $this->sqliteFilePathFor($website, (string) $input['database_name']);
+        } else {
+            $input['database_user'] = substr($ownerPrefix, 0, $maxLength - strlen($suffixes['database_user'])).$suffixes['database_user'];
+        }
         $prepared = $this->preparePayload($input, $request->user(), $engine);
         $validated = $this->normalizePayload($this->validatePayload($prepared, $engine));
         $owner = $this->quotas->ownerForDomain((string) $validated['domain']);
@@ -258,6 +269,11 @@ class DatabaseController extends Controller
 
         // The engine is fixed at creation; moving data between engines isn't supported.
         $engine = (string) ($requestItem->engine ?: DatabaseRequestModel::ENGINE_MARIADB);
+        if ($engine === DatabaseRequestModel::ENGINE_SQLITE) {
+            // A SQLite database is its file: there is no name, user or host to
+            // change here, and renaming the file would break the project.
+            return redirect()->route('databases.list')->with('error', 'A SQLite database cannot be edited. Delete it and create a new one, or rename its file in the File Manager.');
+        }
         $prepared = $this->preparePayload($request->all(), $actor, $engine);
         $validated = $this->normalizePayload($this->validatePayload($prepared, $engine));
 
@@ -523,6 +539,13 @@ class DatabaseController extends Controller
     private function normalizePayload(array $payload): array
     {
         $host = trim((string) ($payload['database_host'] ?? '127.0.0.1'));
+        if (str_starts_with($host, '/')) {
+            // A SQLite record keeps its file path here, not a server host.
+            $payload['database_host'] = $host;
+            $payload['domain'] = strtolower(trim((string) ($payload['domain'] ?? '')));
+
+            return $payload;
+        }
         if ($host === '' || strcasecmp($host, 'localhost') === 0) {
             $host = '127.0.0.1';
         }
@@ -538,6 +561,19 @@ class DatabaseController extends Controller
      */
     private function validatePayload(array $payload, string $engine = DatabaseRequestModel::ENGINE_MARIADB): array
     {
+        if ($engine === DatabaseRequestModel::ENGINE_SQLITE) {
+            return Validator::make($payload, [
+                'domain' => ['required', 'string', 'max:255'],
+                'database_name' => ['required', 'string', 'max:63', 'regex:/^[A-Za-z0-9_]+$/'],
+                'database_user' => ['present', 'string', 'max:64'],
+                'database_password' => ['present', 'string', 'max:255'],
+                // Absolute path of the .sqlite file inside the site's root.
+                'database_host' => ['required', 'string', 'max:255', 'regex:/^\/[A-Za-z0-9._\/-]+\.sqlite$/'],
+                'charset' => ['required', 'string', 'max:32'],
+                'collation' => ['required', 'string', 'max:64'],
+            ])->validate();
+        }
+
         $max = 'max:'.$this->maxIdentifierLength($engine);
         // PostgreSQL identifiers may not start with a digit.
         $pattern = $engine === DatabaseRequestModel::ENGINE_POSTGRESQL ? 'regex:/^[A-Za-z_][A-Za-z0-9_]*$/' : 'regex:/^[A-Za-z0-9_]+$/';
@@ -575,6 +611,21 @@ class DatabaseController extends Controller
             $host = '127.0.0.1';
             $charset = 'UTF-8';
             $collation = 'default';
+        }
+        if ($engine === DatabaseRequestModel::ENGINE_SQLITE) {
+            // A file in the site's root: no login, and SQLite text is UTF-8.
+            $charset = 'UTF-8';
+            $collation = 'default';
+
+            return [
+                'domain' => $domain,
+                'database_name' => trim((string) ($input['database_name'] ?? '')),
+                'database_user' => '',
+                'database_password' => '',
+                'database_host' => trim((string) ($input['database_host'] ?? '')),
+                'charset' => $charset,
+                'collation' => $collation,
+            ];
         }
 
         $prefix = $this->databasePrefixFromDomain($domain, $user);
@@ -670,6 +721,9 @@ class DatabaseController extends Controller
         if ($engine === DatabaseRequestModel::ENGINE_MONGODB) {
             return $this->syncMongodbUser($payload);
         }
+        if ($engine === DatabaseRequestModel::ENGINE_SQLITE) {
+            return $this->createSqliteFile($payload);
+        }
 
         $apiUrl = trim((string) config('dpanel.database_api_url', ''));
         if ($apiUrl === '') {
@@ -739,6 +793,51 @@ class DatabaseController extends Controller
     }
 
     /**
+     * Where a website's SQLite database file lives: database/<name>.sqlite
+     * inside the site's own root, the path Laravel and CodeIgniter expect.
+     */
+    private function sqliteFilePathFor(Website $website, string $databaseName): string
+    {
+        $root = rtrim((string) $website->root_path, '/');
+        abort_if($root === '', 422, 'The website has no root path, so a SQLite file cannot be created for it.');
+
+        return $root.'/database/'.$databaseName.'.sqlite';
+    }
+
+    /**
+     * Creates the empty .sqlite file as the site's own user (a zero-byte file
+     * is a valid empty SQLite database). dRust keeps the write inside that
+     * user's home, and refuses to touch an existing file.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array{ran: bool, success: bool, output: string}
+     */
+    private function createSqliteFile(array $payload): array
+    {
+        $path = (string) $payload['database_host'];
+        $owner = (string) Website::query()
+            ->whereRaw('LOWER(domain) = ?', [strtolower((string) $payload['domain'])])
+            ->value('site_owner');
+        if ($owner === '') {
+            return ['ran' => false, 'success' => false, 'output' => 'The website has no system owner, so the SQLite file could not be created.'];
+        }
+
+        try {
+            if ($this->filemanager->fileExists($path)) {
+                return ['ran' => true, 'success' => false, 'output' => 'A file already exists at '.$path.'.'];
+            }
+            $this->filemanager->ensureDirectoryExists($owner, dirname($path));
+            $this->filemanager->writeTextFile($owner, $path, '');
+        } catch (\Throwable $e) {
+            Log::warning('SQLite database file creation failed', ['path' => $path, 'error' => $e->getMessage()]);
+
+            return ['ran' => true, 'success' => false, 'output' => $e->getMessage()];
+        }
+
+        return ['ran' => true, 'success' => true, 'output' => 'SQLite database file created at '.$path.'.'];
+    }
+
+    /**
      * MongoDB creates a database on first write, so syncing only creates the
      * database's own user (dbOwner of it), or resets its password.
      *
@@ -774,13 +873,18 @@ class DatabaseController extends Controller
     private function engineFrom(array $input): string
     {
         return Validator::make($input, [
-            'engine' => ['nullable', Rule::in([DatabaseRequestModel::ENGINE_MARIADB, DatabaseRequestModel::ENGINE_POSTGRESQL, DatabaseRequestModel::ENGINE_MONGODB])],
+            'engine' => ['nullable', Rule::in([DatabaseRequestModel::ENGINE_MARIADB, DatabaseRequestModel::ENGINE_POSTGRESQL, DatabaseRequestModel::ENGINE_MONGODB, DatabaseRequestModel::ENGINE_SQLITE])],
         ])->validate()['engine'] ?? DatabaseRequestModel::ENGINE_MARIADB;
     }
 
     private function maxIdentifierLength(string $engine): int
     {
         // PostgreSQL truncates identifiers at 63 bytes; MongoDB database names must be under 64.
+        if ($engine === DatabaseRequestModel::ENGINE_SQLITE) {
+            // The name becomes a file name, kept short and shell-safe.
+            return 48;
+        }
+
         return $engine === DatabaseRequestModel::ENGINE_MARIADB ? 64 : 63;
     }
 
@@ -789,6 +893,7 @@ class DatabaseController extends Controller
         return match ($engine) {
             DatabaseRequestModel::ENGINE_POSTGRESQL => 'PostgreSQL',
             DatabaseRequestModel::ENGINE_MONGODB => 'MongoDB',
+            DatabaseRequestModel::ENGINE_SQLITE => 'SQLite',
             default => 'MySQL/MariaDB',
         };
     }
@@ -858,6 +963,7 @@ class DatabaseController extends Controller
             'charset' => (string) $request->charset,
             'collation' => (string) $request->collation,
             'status' => (string) ($request->status ?? 'pending'),
+            'sqlite_path' => $request->sqliteFilePath(),
             'assigned_user_id' => $request->assigned_user_id ? (int) $request->assigned_user_id : null,
             'assigned_user_name' => $request->assignedUser?->name,
             'assigned_user_email' => $request->assignedUser?->email,

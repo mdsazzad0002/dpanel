@@ -45,6 +45,7 @@
         "turnOnHint": "খুলতে pgAdmin চালু করুন।"
     },
     "form": {
+            "file": "ফাইল",
         "websiteDomain": "Website domain",
         "manualDomain": "Domain (নিজে লিখুন)",
         "name": "Database নাম",
@@ -72,6 +73,8 @@
         "submit": "Database update করুন"
     },
     "create": {
+                "sqliteLocal": "Website-এর root-এ খালি ফাইল হিসেবে তৈরি হয় (database/<name>.sqlite), site user-এর মালিকানায়।",
+            "sqliteHint": "Website-এর নিজের folder-এ একটি ফাইল",
         "opensIn": "{tool}-এ খোলে",
         "notInstalled": "এই server-এ install করা নেই",
         "title": "Database তৈরি করুন",
@@ -87,6 +90,7 @@
         "pgLocal": "এই server-এ UTF8 encoding দিয়ে তৈরি হয়।"
     },
     "list": {
+            "sqliteNoExport": "SQLite database একটি ফাইল: File Manager থেকে ডাউনলোড করুন।",
         "allWebsites": "সব website",
         "allUsers": "সব user",
         "exportNotStarted": "Export শুরু করা যায়নি।",

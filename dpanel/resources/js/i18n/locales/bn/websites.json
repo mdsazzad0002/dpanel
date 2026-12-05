@@ -227,6 +227,7 @@
         "user": "User: {user}",
         "connected": "যুক্ত",
         "requiresMysql": "{app}-এর জন্য MySQL/MariaDB লাগে",
+        "unsupportedEngine": "{engine} এই প্রজেক্টের কনফিগে লেখা যায় না",
         "connecting": "যুক্ত হচ্ছে…",
         "reconnect": "আবার যুক্ত করুন",
         "connect": "যুক্ত করুন",
@@ -672,7 +673,9 @@
         "knownHosts": "Trusted computer থেকে চালান: {cmd}",
         "regenConfirm": "বর্তমান private key আর দেখা যাবে না। নতুন key তৈরি করবেন?",
         "failed": "Key তৈরি করা যায়নি।",
-        "copyFailed": "Clipboard-এ copy করা যায়নি।"
+        "copyFailed": "Clipboard-এ copy করা যায়নি।",
+        "blockersTitle": "কী ইনস্টল হয়েছে, কিন্তু SSH এখনও এটি গ্রহণ করবে না",
+        "repairedPaths": "এই পাথগুলোর লেখার অনুমতি শুধু মালিকের জন্য রাখা হয়েছে, কারণ অন্য অ্যাকাউন্ট লিখতে পারে এমন ফোল্ডারের ভেতরের কী sshd গ্রহণ করে না:"
     },
     "phpInfo": {
         "pageTitle": "PHP Info - {domain}",
